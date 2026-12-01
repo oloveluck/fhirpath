@@ -417,3 +417,26 @@ calls it when ucum.rkt is COMPILED (`register-external-file`, so an edit to the 
 `load-essence!` fills the tables from that datum. Held to: the five tables, dumped by the old module
 (beside the new one) and the new, `equal?`; UCUM 573/573; the module's tests. The runtime no longer
 reads the XML, so a standalone build need not carry it.
+
+## Where HL7's engine reads an expression otherwise: `reference-notes.rkt` (2026-11-30)
+From fhir-examples' value experiment N (a new guide written by an agent, judged by HL7's
+validator): a guide's invariants are evaluated, nearly everywhere, by HL7's Java engine, and
+where it departs from the specification an expression that is right, and holds here, fails there.
+`reference-notes : string -> (listof string)` says so of an expression's text, for whoever writes
+the invariant (fsh reports the notes at the rule that applies it). Two rules, each MEASURED
+against the validator jar's own engine through fhir-examples' `FhirPathReference.java`, and the
+table is short on purpose:
+- **`toDate()`, `toTime()`**: the reference has neither (H found it); a constraint that calls one
+  is reported as failed for every record.
+- **A negative number that `and`, `or`, `xor` or `implies` follows** in the same bracket:
+  `value.value >= -0.3 and value.value <= 1.0` is false there for −0.1 (each comparison alone is
+  true), `-1 < 1 and true` raises ("left and right operand have incompatible or invalid types
+  (integer, boolean)"), `(x >= -0.3) and y` and `y and x >= -0.3` are read rightly. All four
+  agents that wrote a range with a negative bound in FSH wrote it the first way.
+The rules read the text with its string literals blanked (`without-strings`), not the AST: a
+bracket is what the second rule turns on, and the AST does not keep it. Also measured there, and
+not rules: a primitive's `value` is its text in the reference (`valueQuantity.value.value > 0`
+raises "Unable to compare values of type string and integer"; here it is empty), and a text
+function asked of a value that is no text answers nothing there (here an execution error, as
+the specification says). fhir-validation now counts both as "not met" for a guide's own
+constraint, which is what the reference's validator reports. Tests 528 -> 572 (the module's own).
