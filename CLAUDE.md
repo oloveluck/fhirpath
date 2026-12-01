@@ -440,3 +440,11 @@ raises "Unable to compare values of type string and integer"; here it is empty),
 function asked of a value that is no text answers nothing there (here an execution error, as
 the specification says). fhir-validation now counts both as "not met" for a guide's own
 constraint, which is what the reference's validator reports. Tests 528 -> 572 (the module's own).
+
+**A third rule: a backslash that begins no escape** (2026-12-01; fhir-examples' experiment N2, its
+rerun). The specification drops a backslash in a string that begins none of its escapes
+(`'\.'` is the text `.`, and so it is here); HL7's engine refuses the expression ("Unknown
+FHIRPath character escape \."), and its validator then fails the constraint for every record:
+one lineage of sixteen wrote `matches('…(\.[0-9]+)?…')` and lost 366 of 605 records with no word
+from this toolkit. `escape-notes` / `unknown-escapes` (reference-notes.rkt) read the string
+literals of the text; fsh reports the note at the `obeys` rule. Tests 572 -> 578.

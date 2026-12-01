@@ -75,10 +75,39 @@
       (list "HL7's validator misreads a negative number that `and`, `or`, `xor` or `implies` follows (`x >= -0.3 and y` is false there for x = -0.1): put the comparison in brackets, `(x >= -0.3) and y`")
       '()))
 
+;; unknown-escapes : string -> (listof string)   each backslash inside a string literal that
+;; begins none of the grammar's escapes (`\.`, `\d`, `\s`), once, as written
+(define (unknown-escapes text)
+  (let loop ([i 0] [in #f] [found '()])
+    (cond [(>= i (string-length text)) (reverse found)]
+          [else
+           (define c (string-ref text i))
+           (cond [(and in (char=? c #\\) (< (add1 i) (string-length text)))
+                  (define next (string-ref text (add1 i)))
+                  (define escape (string c next))
+                  (loop (+ i 2) in
+                        (if (or (memv next '(#\` #\" #\' #\\ #\/ #\f #\n #\r #\t #\u)) (member escape found))
+                            found
+                            (cons escape found)))]
+                 [in (loop (add1 i) (if (char=? c in) #f in) found)]
+                 [(memv c '(#\' #\")) (loop (add1 i) c found)]
+                 [else (loop (add1 i) #f found)])])))
+
+;; escape-notes : string -> (listof Note)   the specification drops a backslash that begins no
+;; escape (`'\.'` is the text `.`); the reference refuses the expression ("Unknown FHIRPath
+;; character escape \."), and a constraint it cannot read fails for every record (measured:
+;; fhir-examples' experiment N2, a regular expression written `matches('…(\.[0-9]+)?…')`)
+(define (escape-notes text)
+  (define found (unknown-escapes text))
+  (if (null? found)
+      '()
+      (list (format "HL7's validator refuses a backslash in a string that begins no escape (~a: \"Unknown FHIRPath character escape\") and reports the constraint as failed for every record. In a regular expression double it: `\\\\.` for a literal dot, `\\\\d` for a digit (in an FSH `Expression:` string that is four backslashes), or use a class: `[.]`, `[0-9]`"
+                    (string-join (map (lambda (e) (format "`~a`" e)) found) ", ")))))
+
 ;; reference-notes : string -> (listof Note)
 (define (reference-notes text)
   (define words (without-strings text))
-  (append (missing-function-notes words) (negative-number-notes words)))
+  (append (missing-function-notes words) (negative-number-notes words) (escape-notes text)))
 
 (module+ test
   (require rackunit)
@@ -98,4 +127,12 @@
   (check-equal? (reference-notes "value.value <= 1.0 and value.value >= -0.3") '())
   (check-equal? (reference-notes "a - 1 > 0 and b") '())
   (check-equal? (reference-notes "code = '-1' and b") '())
-  (check-equal? (reference-notes "x.exists() and y.empty()") '()))
+  (check-equal? (reference-notes "x.exists() and y.empty()") '())
+  ;; a backslash that begins no escape, inside a string
+  (check-equal? (unknown-escapes "value.matches('^[0-9]+(\\.[0-9]+)?$')") '("\\."))
+  (check-equal? (unknown-escapes "a.matches('\\d+\\s\\d+')") '("\\d" "\\s"))
+  (check-regexp-match #rx"refuses a backslash in a string that begins no escape [(]`\\\\[.]`" (car (reference-notes "value.matches('(\\.[0-9]+)?')")))
+  ;; the grammar's escapes, a doubled backslash, a class, and a backslash outside a string
+  (check-equal? (reference-notes "value.matches('^[0-9]+(\\\\.[0-9]+)?$')") '())
+  (check-equal? (reference-notes "name = 'it\\'s' or note = 'a\\nb\\u0041'") '())
+  (check-equal? (reference-notes "value.matches('^[0-9]+([.][0-9]+)?$')") '()))
