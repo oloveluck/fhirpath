@@ -448,3 +448,11 @@ FHIRPath character escape \."), and its validator then fails the constraint for 
 one lineage of sixteen wrote `matches('…(\.[0-9]+)?…')` and lost 366 of 605 records with no word
 from this toolkit. `escape-notes` / `unknown-escapes` (reference-notes.rkt) read the string
 literals of the text; fsh reports the note at the `obeys` rule. Tests 572 -> 578.
+
+## `--r6` (2026-12-02)
+`raco fhirpath '<expr>' resource.json --r6` reads the resource by R6's types (`fhir/r6/types`, the
+fourth ballot); the engine already evaluated over whichever types a program had loaded, the
+command line offered only `--r4` and `--r5` (`version-types`, cli.rkt). `tests/cli-test.rkt` reads
+one MedicationRequest element under each of the three (R4's `medicationCodeableConcept`, R5's and
+R6's `medication.concept`) and checks the other version's element is no element. HL7 publishes its
+FHIRPath suite for R4 and R5: those stay the two versions the suites hold. Tests 572 -> 579.

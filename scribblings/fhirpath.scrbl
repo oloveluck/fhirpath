@@ -321,6 +321,7 @@ The command evaluates one expression over one resource.
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @sh{raco fhirpath '<expr>' resource.json} "the answer, one value per line; the resource is read as FHIR R5")
       (list @sh{raco fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
+      (list @sh{raco fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
       (list @sh{raco fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")
       (list @sh{raco fhirpath --tck [r5|r4]} "run HL7's FHIRPath test suite (r5 when not said)")
       (list @sh{raco fhirpath --ucum-tck [-v]} "run UCUM's functional tests"))]
@@ -332,7 +333,8 @@ nothing.
 
 Use @litchar{--r4} for data written to FHIR R4 (version 4.0.1), which is what US Core and the
 International Patient Summary use. The versions differ in which elements a type has, so the check
-for misspelt names depends on it.
+for misspelt names depends on it. @litchar{--r6} reads the data as the R6 ballot; HL7 publishes
+its FHIRPath test suite for R4 and R5 only, so those are the two versions the suite holds.
 
 An error is reported as text by default. @litchar{--format json} writes it as JSON and
 @litchar{--format outcome} as a FHIR OperationOutcome, for a program to read. The command exits

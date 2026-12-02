@@ -2,7 +2,7 @@
 
 ;;; cli.rkt — `raco fhirpath`: the command line for the FHIRPath package.
 ;;;
-;;;   raco fhirpath '<expression>' [resource.json] [--r4|--r5]
+;;;   raco fhirpath '<expression>' [resource.json] [--r4|--r5|--r6]
 ;;;       evaluate a FHIRPath expression against a FHIR JSON resource (default tower R5; with no
 ;;;       resource the expression runs over the empty collection) and print one result per line
 ;;;       (primitives as text, complex items as FHIR JSON)
@@ -36,9 +36,13 @@
   (define l (diagnostic-loc d))
   (struct-copy diagnostic d [loc (if l (struct-copy loc l [source source]) (loc source #f #f #f #f))]))
 
-;; evaluate : string (or/c path-string #f) (or/c "r4" "r5") -> void
+;; version-types : (or/c "r4" "r5" "r6") -> module-path   the module that registers the version's types
+(define (version-types version)
+  (case version [("r4") 'fhir/r4/schemas] [("r6") 'fhir/r6/types] [else 'fhir/r5/schemas]))
+
+;; evaluate : string (or/c path-string #f) (or/c "r4" "r5" "r6") -> void
 (define (evaluate expr resource-file version)
-  (dynamic-require (if (equal? version "r4") 'fhir/r4/schemas 'fhir/r5/schemas) #f)
+  (dynamic-require (version-types version) #f)
   (define root
     (cond [resource-file
            (define r (from-json (call-with-input-file resource-file read-fhir-json) #:lenient? #t))
@@ -55,7 +59,7 @@
   (for ([v (in-list results)]) (displayln (item->text v))))
 
 (define (usage [code 2])                             ; --help: stdout, exit 0
-  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--r4|--r5]\n       raco fhirpath --tck [r5|r4]\n       raco fhirpath --ucum-tck [-v]\n")
+  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--r4|--r5|--r6]\n       raco fhirpath --tck [r5|r4]\n       raco fhirpath --ucum-tck [-v]\n")
   (exit code))
 
 (module+ main
@@ -82,7 +86,7 @@
        (dynamic-require '(submod fhirpath/tests/run-ucum main) #f))]
     [(regexp-match? #rx"^-" (car args)) (usage)]
     [else
-     (define version (cond [(member "--r4" args) "r4"] [else "r5"]))
+     (define version (cond [(member "--r4" args) "r4"] [(member "--r6" args) "r6"] [else "r5"]))
      (define positional (filter (lambda (a) (not (regexp-match? #rx"^--" a))) args))
      (case (length positional)
        [(1) (evaluate (car positional) #f version)]

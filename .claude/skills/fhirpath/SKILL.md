@@ -18,7 +18,8 @@ This skill is the workflow around it.
    raco fhirpath "Observation.component.where(code.coding.code = '8480-6').value.ofType(Quantity).value" bp.json
    152
    ```
-   R5 is the default; `--r4` reads the resource as R4 (FHIR 4.0.1 data, US Core, IPS). No resource:
+   R5 is the default; `--r4` reads the resource as R4 (FHIR 4.0.1 data, US Core, IPS), `--r6` as R6
+   (6.0.0-ballot4; the HL7 suites are R4's and R5's, so R6 is held by the engine's own tests). No resource:
    the expression runs over the empty collection (`raco fhirpath "(1 + 2) * 3"` prints `9`).
 2. **Read the error.** A syntax error is positioned and exits 1:
    ```

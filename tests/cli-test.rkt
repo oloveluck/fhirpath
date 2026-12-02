@@ -9,7 +9,7 @@
 ;;;     Practitioner.name.given`) was refused over a Patient with `no element
 ;;;     Patient.Practitioner`: the other type's branch contributes nothing.
 
-(require rackunit racket/runtime-path racket/port racket/string racket/system json)
+(require rackunit racket/runtime-path racket/port racket/string racket/system racket/file json)
 
 (define-runtime-path patient "inputs/patient-example.json")
 
@@ -60,3 +60,21 @@
   (define-values (code3 out3 err3) (fhirpath "Patient.name.given | activ" (path->string patient)))
   (check-equal? code3 1)
   (check-equal? (lines err3) '("<expression>: fhirpath run error: fhirpath: no element Patient.activ (did you mean `active`?)")))
+
+(test-case "the three FHIR versions: an element is read by the version asked for"
+  ;; R4 writes a request's medication as medicationCodeableConcept; R5 and R6 as medication.concept
+  (define dir (make-temporary-directory "fhirpath-versions-~a"))
+  (define (file name text) (let ([f (build-path dir name)]) (call-with-output-file f (lambda (o) (write-string text o))) (path->string f)))
+  (define r4 (file "r4.json" "{\"resourceType\":\"MedicationRequest\",\"status\":\"active\",\"intent\":\"order\",\"medicationCodeableConcept\":{\"coding\":[{\"code\":\"1049502\"}]}}"))
+  (define r5 (file "r5.json" "{\"resourceType\":\"MedicationRequest\",\"status\":\"active\",\"intent\":\"order\",\"medication\":{\"concept\":{\"coding\":[{\"code\":\"1049502\"}]}}}"))
+  (for ([flag (in-list '("--r4" "--r5" "--r6"))]
+        [data (in-list (list r4 r5 r5))]
+        [path (in-list '("medication.ofType(CodeableConcept).coding.code" "medication.concept.coding.code" "medication.concept.coding.code"))])
+    (define-values (code out err) (fhirpath path data flag))
+    (check-equal? (list flag code (lines out)) (list flag 0 '("1049502"))))
+  ;; the other version's element is no element of the type
+  (for ([flag (in-list '("--r5" "--r6"))])
+    (define-values (code out err) (fhirpath "medicationCodeableConcept.coding.code" r5 flag))
+    (check-equal? (list flag code) (list flag 1))
+    (check-regexp-match #rx"no element MedicationRequest.medicationCodeableConcept" err))
+  (delete-directory/files dir))
