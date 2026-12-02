@@ -40,7 +40,7 @@
 
 (define (expression text) (string-trim (regexp-replace #px"^#lang[^\n]*" text "")))
 
-(define (load-tower! ws) (dynamic-require (if (workspace-r4? ws) 'fhir/r4/schemas 'fhir/r5/schemas) #f))
+(define (load-tower! ws) (dynamic-require (workspace-types-module ws) #f))
 
 (define (artifacts ws files)
   (load-tower! ws)

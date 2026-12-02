@@ -456,3 +456,9 @@ command line offered only `--r4` and `--r5` (`version-types`, cli.rkt). `tests/c
 one MedicationRequest element under each of the three (R4's `medicationCodeableConcept`, R5's and
 R6's `medication.concept`) and checks the other version's element is no element. HL7 publishes its
 FHIRPath suite for R4 and R5: those stay the two versions the suites hold. Tests 572 -> 579.
+
+## A workspace's own release (2026-12-02)
+`workspace.rkt` loads the types of the workspace's FHIR release (`workspace-types-module`, the
+foundation's fhir/lang/workspace: R4, R5, or R6 for `fhirVersion: 6.0.0-ballot4`); it chose between
+R4 and R5. The fhir repository's `fhir-mcp/tests/r6-workspace-test.rkt` asks an R6 workspace a
+FHIRPath question.
