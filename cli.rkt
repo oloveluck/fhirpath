@@ -23,6 +23,8 @@
          (only-in fhir/serialize/from-json from-json)
          (only-in fhir/serialize/to-json node->jsexpr)
          (only-in fhir/result/result ok? ok-value err-error validation-error-message)
+         (only-in fhir/release release-of release-named load-release-types! fhir-version-list)
+         (only-in racket/list take)
          (only-in fhir/diagnostic diagnostic diagnostic-loc loc emit-diagnostics format-flag
                   exn:fail:diagnostic? exn:fail:diagnostic-diagnostic))
 
@@ -36,13 +38,11 @@
   (define l (diagnostic-loc d))
   (struct-copy diagnostic d [loc (if l (struct-copy loc l [source source]) (loc source #f #f #f #f))]))
 
-;; version-types : (or/c "r4" "r5" "r6") -> module-path   the module that registers the version's types
-(define (version-types version)
-  (case version [("r4") 'fhir/r4/schemas] [("r6") 'fhir/r6/types] [else 'fhir/r5/schemas]))
-
-;; evaluate : string (or/c path-string #f) (or/c "r4" "r5" "r6") -> void
+;; evaluate : string (or/c path-string #f) string -> void
+;; `version` names the FHIR release the resource is read by, as fhir/release reads one: "r4", "R5",
+;; "4.0.1", "6.0.0-ballot4" …
 (define (evaluate expr resource-file version)
-  (dynamic-require (version-types version) #f)
+  (load-release-types! (release-named version #:who 'fhirpath))
   (define root
     (cond [resource-file
            (define r (from-json (call-with-input-file resource-file read-fhir-json) #:lenient? #t))
@@ -58,8 +58,23 @@
       (eval-fhirpath ast root)))
   (for ([v (in-list results)]) (displayln (item->text v))))
 
+;; version-argument : args -> (values string args)   the version asked for — `--fhir-version v`, as
+;; every command of the family takes it, or one of the short flags — and the arguments without it;
+;; R5 when nothing says. A version this toolkit does not read is one line, exit 2.
+(define (version-argument args)
+  (define at (member "--fhir-version" args))
+  (cond [(and at (pair? (cdr at)))
+         (unless (release-of (cadr at))
+           (eprintf "fhirpath: --fhir-version takes ~a (got ~a)\n" fhir-version-list (cadr at))
+           (exit 2))
+         (values (cadr at) (append (take args (- (length args) (length at))) (cddr at)))]
+        [at (eprintf "fhirpath: --fhir-version needs a value\n") (exit 2)]
+        [(member "--r4" args) (values "r4" args)]
+        [(member "--r6" args) (values "r6" args)]
+        [else (values "r5" args)]))
+
 (define (usage [code 2])                             ; --help: stdout, exit 0
-  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--r4|--r5|--r6]\n       raco fhirpath --tck [r5|r4]\n       raco fhirpath --ucum-tck [-v]\n")
+  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]   (R5 unless said; --r4, --r5, --r6 for short)\n       raco fhirpath --tck [r5|r4]\n       raco fhirpath --ucum-tck [-v]\n")
   (exit code))
 
 (module+ main
@@ -86,8 +101,8 @@
        (dynamic-require '(submod fhirpath/tests/run-ucum main) #f))]
     [(regexp-match? #rx"^-" (car args)) (usage)]
     [else
-     (define version (cond [(member "--r4" args) "r4"] [(member "--r6" args) "r6"] [else "r5"]))
-     (define positional (filter (lambda (a) (not (regexp-match? #rx"^--" a))) args))
+     (define-values (version rest) (version-argument args))
+     (define positional (filter (lambda (a) (not (regexp-match? #rx"^--" a))) rest))
      (case (length positional)
        [(1) (evaluate (car positional) #f version)]
        [(2) (evaluate (car positional) (cadr positional) version)]

@@ -462,3 +462,9 @@ FHIRPath suite for R4 and R5: those stay the two versions the suites hold. Tests
 foundation's fhir/lang/workspace: R4, R5, or R6 for `fhirVersion: 6.0.0-ballot4`); it chose between
 R4 and R5. The fhir repository's `fhir-mcp/tests/r6-workspace-test.rkt` asks an R6 workspace a
 FHIRPath question.
+
+
+## `--fhir-version`, as every command takes it (2026-12-02)
+`raco fhirpath '<expr>' resource.json --fhir-version 4.0.1|5.0.0|6.0.0-ballot4` (also `6.0.0`, `R4`
+…: the foundation's `fhir/release` reads it; `--r4`, `--r5`, `--r6` stay as short forms). A version
+the toolkit does not read is one line, exit 2. `evaluate` takes any such text. `tests/cli-test.rkt`.

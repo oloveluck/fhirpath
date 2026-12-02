@@ -320,6 +320,7 @@ The command evaluates one expression over one resource.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @sh{raco fhirpath '<expr>' resource.json} "the answer, one value per line; the resource is read as FHIR R5")
+      (list @sh{raco fhirpath '<expr>' resource.json --fhir-version 4.0.1} "the same, the resource read as FHIR R4 (also 5.0.0, 6.0.0-ballot4; --r4, --r5 and --r6 for short)")
       (list @sh{raco fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
       (list @sh{raco fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
       (list @sh{raco fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")

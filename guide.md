@@ -87,6 +87,7 @@ no subject, and nothing is not an error.
 ```
 fhirpath "Patient.name.given" patient.json          # R5 (the default)
 fhirpath "Patient.name.given" patient.json --r4     # read the resource as R4 (--r6: as R6, ballot 4)
+fhirpath "Patient.name.given" patient.json --fhir-version 4.0.1   # the same, as every tool says it
 fhirpath "(1 + 2) * 3"                              # no resource: over the empty collection
 fhirpath "Patient.name.given.first(" --format json  # an error as JSON (or outcome: an OperationOutcome)
 ```

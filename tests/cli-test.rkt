@@ -77,4 +77,15 @@
     (define-values (code out err) (fhirpath "medicationCodeableConcept.coding.code" r5 flag))
     (check-equal? (list flag code) (list flag 1))
     (check-regexp-match #rx"no element MedicationRequest.medicationCodeableConcept" err))
+  ;; --fhir-version, as every command of the family takes it: a version, the ballot by either
+  ;; name, a release's name; one this toolkit does not read is a usage error
+  (for ([version (in-list '("4.0.1" "5.0.0" "6.0.0-ballot4" "6.0.0" "R4"))]
+        [data (in-list (list r4 r5 r5 r5 r4))]
+        [path (in-list '("medication.ofType(CodeableConcept).coding.code" "medication.concept.coding.code" "medication.concept.coding.code"
+                         "medication.concept.coding.code" "medication.ofType(CodeableConcept).coding.code"))])
+    (define-values (code out err) (fhirpath path data "--fhir-version" version))
+    (check-equal? (list version code (lines out)) (list version 0 '("1049502"))))
+  (define-values (code out err) (fhirpath "id" r4 "--fhir-version" "3.0.2"))
+  (check-equal? code 2)
+  (check-equal? (lines err) '("fhirpath: --fhir-version takes 4.0.1, 5.0.0 or 6.0.0-ballot4 (got 3.0.2)"))
   (delete-directory/files dir))
