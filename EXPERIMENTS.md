@@ -114,6 +114,8 @@ this machine wall time moved by a third between two runs of one build.
 | fhir-server, index extraction | as above; CPU time outside collection, the minimum of 15 rounds, three alternations of the two arms in one build | 89–93 µs a resource | 74–75 µs | −19% (a branch whose Need the resource's JSON does not meet is not run) |
 | fml, a map | as above | 350–385 µs a run | 190–210 µs | −43%: not FHIRPath's (next) |
 | sql-on-fhir, a view | as above | 24–25 µs a resource | 25–26 µs | none: nothing changed for it; its profile is two fifths the typed read of the JSON and a sixth the regular expression of `getReferenceKey` |
+| fsh, a guide compiled | mCODE 4.0.0 and IPS 2.0.1 by `compile-project`, in process, the minimum of three runs, CPU time outside collection, three alternations with the foundation's field-list memo switched off and on in one build | mCODE 961–1,128 ms, IPS 511–572 ms | mCODE 866–914 ms, IPS 376–383 ms | −10 to −15% and −30%: not FHIRPath's either — fsh's `resolve.rkt` asks `full-field-specs` at every path step |
+| cql, vcl | — | — | — | none, by construction: neither loads a module this pass changed (cql's benches were up to date after the foundation's change was rebuilt; cql reads data through its own model, and of fhirpath only the decimal, quantity, temporal and value modules) |
 
 ### What the profiles said was not FHIRPath
 
