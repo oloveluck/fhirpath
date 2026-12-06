@@ -21,7 +21,13 @@
 (cond
   [(not (and core us-core)) (printf "evaluator-test: the package workloads are skipped (fhir-spec is not installed)\n")]
   [else
-   (define nodes (examples us-core))
+   (define pairs (examples+json us-core))
+   (define nodes (map car pairs))
+   (define json-of (for/hasheq ([p (in-list pairs)]) (values (car p) (cdr p))))
+   ;; needs.rkt: an expression answers nothing in a resource without the keys it needs
+   (check-needs "search parameters over US Core's examples" #:skipped-floor 5800
+                (for/list ([j (in-list (search-jobs nodes (list core us-core)))])
+                  (list (cdr j) (car j) (hash-ref json-of (car j)))))
    (compare-evaluators "search parameters over US Core's examples"
                        (for/list ([j (in-list (search-jobs nodes (list core us-core)))])
                          (list (cdr j) (list (car j)) (hash) #f)))

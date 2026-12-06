@@ -11,9 +11,12 @@
          (only-in fhir/model/node fhir? fhir-type)
          (only-in "../analyze.rkt" analyze)
          (only-in "../environment.rkt" make-env)
+         (only-in fhir/serialize/from-json from-json)
+         (only-in fhir/result/result ok? ok-value)
+         (only-in "../needs.rkt" fhirpath-needs need-met?)
          (only-in "../eval.rkt" fp-eval/tree fp-eval/compiled fhirpath-procedure eval-fhirpath))
 
-(provide compare-evaluators)
+(provide compare-evaluators check-needs)
 
 (define (outcome thunk)
   (with-handlers ([exn:fail? (lambda (e) (list 'error (exn-message e)))]) (list 'value (thunk))))
@@ -58,3 +61,30 @@
   (when mostly-values?
    (check-true (> (count (lambda (j) (eq? 'value (car (reference (car j) (cadr j) (caddr j) (cadddr j))))) (take jobs (min 200 (length jobs))))
                  (quotient (min 200 (length jobs)) 2)))))
+
+;; check-needs : name (listof (list ast Node JSON)) -> void
+;; needs.rkt's law, by the tree walker: an expression with a Need answers no item (and raises
+;; nothing) in a resource whose JSON holds none of the Need's keys — the examples as published,
+;; and each example that does hold one read again with those keys taken out
+(define (check-needs name jobs #:skipped-floor [floor 0])
+  (define nothing (list 'value '()))
+  (define (answers ast node) (reference ast (list node) (hash) #f))
+  (define-values (said as-written removed bad)
+    (for/fold ([said 0] [as-written 0] [removed 0] [bad '()]) ([j (in-list jobs)])
+      (define ast (car j)) (define node (cadr j)) (define json (caddr j))
+      (define need (fhirpath-needs ast (fhir-type node)))
+      (cond
+        [(not need) (values said as-written removed bad)]
+        [(not (need-met? need json))
+         (define got (answers ast node))
+         (values (add1 said) (add1 as-written) removed (if (equal? got nothing) bad (cons (list ast got) bad)))]
+        [else
+         (define without (for/fold ([h json]) ([k (in-list need)]) (hash-remove h k)))
+         (define r (from-json without #:lenient? #t))
+         (define got (if (ok? r) (answers ast (ok-value r)) nothing))
+         (values (add1 said) as-written (add1 removed) (if (equal? got nothing) bad (cons (list ast got) bad)))])))
+  (printf "  needs, ~a: ~a of ~a expressions have a Need; ~a examples hold none of its keys, ~a read again without them; ~a answer something\n"
+          name said (length jobs) as-written removed (length bad))
+  (for ([b (in-list (take bad (min 5 (length bad))))]) (printf "    ~s\n      answered ~s\n" (car b) (cadr b)))
+  (check-equal? (length bad) 0 (format "~a: an expression answered something without what it needs" name))
+  (check-true (>= as-written floor) (format "~a: ~a evaluations decided by their Need, the floor is ~a" name as-written floor)))

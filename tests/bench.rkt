@@ -14,6 +14,8 @@
 ;;; Each is run through the entry a consumer holds: `fhirpath-procedure`, the expression made ready
 ;;; once. FHIRPATH_EXPERIMENT_OFF=PROCEDURE runs them as they were run before it existed (`fp-eval`
 ;;; over a `make-env`, `eval-fhirpath`), in the same build; FHIRPATH_EVALUATOR=tree is the walker.
+;;; The search workload skips a branch the resource cannot answer (needs.rkt), as a store does;
+;;; FHIRPATH_EXPERIMENT_OFF=NEEDS runs every branch.
 ;;; An outcome is a result's length or an error; each round's outcomes are summed into a checksum
 ;;; and every round must give the first round's, so a change that is fast and wrong fails the run.
 ;;;
@@ -23,7 +25,9 @@
          (only-in fhir/r4/schemas)
          (only-in fhir/spec-package spec-package-path)
          (only-in "../environment.rkt" make-env)
+         (only-in fhir/model/node fhir-type)
          (only-in "../eval.rkt" eval-fhirpath fp-eval fhirpath-procedure)
+         (only-in "../needs.rkt" fhirpath-needs need-met?)
          "material.rkt")
 
 (define core (spec-package-path "hl7.fhir.r4.core.tgz" #:optional? #t))
@@ -40,11 +44,16 @@
 
 ;; workloads : -> (listof (list name evaluations (-> checksum)))
 (define (workloads)
-  (define nodes (examples us-core))
+  (define pairs (examples+json us-core))
+  (define nodes (map car pairs))
+  (define json-of (for/hasheq ([p (in-list pairs)]) (values (car p) (cdr p))))
   (define search (search-jobs nodes (list core us-core)))
   (define rules (constraint-jobs nodes core))
   (define tests (suite-jobs (build-path here "vendor" "tests-fhir-r4.xml") (build-path here "inputs-r4")))
-  (define search* (for/list ([j (in-list search)]) (cons (list (car j)) (ready (cdr j) #f))))
+  ;; a search job as a store holds it: the resource, its JSON, the branch's Need and its procedure
+  (define search* (for/list ([j (in-list search)])
+                    (vector (list (car j)) (hash-ref json-of (car j))
+                            (fhirpath-needs (cdr j) (fhir-type (car j))) (ready (cdr j) #f))))
   (define rules* (for/list ([j (in-list rules)])
                    (define root (list (vector-ref j 0))) (define focus (list (vector-ref j 1)))
                    (vector focus (hash "resource" root "rootResource" root "context" focus) (ready (vector-ref j 2) 'lenient))))
@@ -52,7 +61,11 @@
   (list
    (list "search" (length search)
          (if procedures?
-             (lambda () (for/sum ([j (in-list search*)]) (outcome ((cdr j) (car j)))))
+             ;; a branch whose Need the resource's JSON does not meet selects nothing: not run
+             (lambda () (for/sum ([j (in-list search*)])
+                          (if (need-met? (vector-ref j 2) (vector-ref j 1))
+                              (outcome ((vector-ref j 3) (vector-ref j 0)))
+                              0)))
              (lambda () (for/sum ([j (in-list search)])
                           (define roots (list (car j)))
                           (outcome (fp-eval (cdr j) roots (make-env roots)))))))
@@ -72,6 +85,10 @@
 ;; a round runs a workload `passes` times and reports one pass (a pass is a few milliseconds: too
 ;; short to time alone on a machine with neighbours)
 (define passes 20)
+;; cpu : -> milliseconds   this process's CPU time outside garbage collection: what the work
+;; costs, not how long a machine with neighbours took to get to it (wall time varied by a third
+;; between two runs of one build)
+(define (cpu) (- (current-process-milliseconds) (current-gc-milliseconds)))
 
 (module+ main
   (define rounds (let ([a (current-command-line-arguments)]) (if (pair? (vector->list a)) (string->number (vector-ref a 0)) 7)))
@@ -84,9 +101,9 @@
        (define times
          (for/list ([_ (in-range rounds)])
            (collect-garbage)
-           (define t0 (current-inexact-milliseconds))
+           (define t0 (cpu))
            (define sum (for/last ([_ (in-range passes)]) (run)))
-           (define t (/ (- (current-inexact-milliseconds) t0) passes))
+           (define t (/ (- (cpu) t0) (exact->inexact passes)))
            (unless (= sum first-sum) (error 'bench "~a: a round answered ~a, the first ~a" (car w) sum first-sum))
            t))
        (define median (list-ref (sort times <) (quotient rounds 2)))

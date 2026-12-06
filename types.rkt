@@ -24,6 +24,7 @@
   ;; the range is checked as a list only: the chain is remembered, and checking every symbol of it
   ;; on every call was a tenth of the static pass
   [fhir-ancestors (-> (or/c symbol? #f) list?)]
+  [fhir-ancestors-strict (-> (or/c symbol? #f) list?)]   ; without the primitive-derivation edge (as/ofType)
   [primitive-codes (listof symbol?)]                    ; the FHIR primitive type names
   ;; registry-memo : (Symbol|#f -> X) -> (Symbol|#f -> X)   f remembered per key for as long as the
   ;; type registry is what it was (a logical model can be registered again under a name)

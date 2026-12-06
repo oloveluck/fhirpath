@@ -513,3 +513,40 @@ research log (hypothesis, benchmark, result, kept or not — as cql's); in short
   compiled evaluator alone a map run got 10% SLOWER. Keep the rewritten AST (fml's `readied`).
 - eval.rkt still requires the engine's modules through their `unchecked` submodules
   (contracts-test); `fp-eval/tree` and `fp-eval/compiled` are exported for the tests.
+
+## Second pass: what an expression needs; children in one walk (2026-12-06; `EXPERIMENTS.md`)
+The owner: "I want to do another pass". Measured first: two thirds of the search workload's
+evaluations select nothing, `children()`/`descendants()` were two fifths of the constraint
+workload, and the consumers' remaining costs were mostly not FHIRPath's.
+- **`needs.rkt`** (`fhirpath/needs`: `fhirpath-needs : ast type -> Need`, `need-met? : Need json ->
+  boolean`). Strictness analysis: a path step, an indexer, a type test, a union and the functions
+  that keep nothing as nothing (`strict-call?`: first, last, tail, single, distinct, resolve,
+  children, descendants, where, select, repeat, extension of a literal, skip/take of a literal,
+  ofType/as of a known type) answer nothing of nothing, so an expression built of them alone is
+  empty when the element it starts from is. A Need is #f (nothing said: evaluate) or the JSON keys
+  one of which the resource must hold: `name`, `_name`; a choice element's members, narrowed by a
+  type test straight after it (`of-type`, `member-may-be?`: `value.ofType(Quantity)` needs
+  `valueQuantity`, `onset.ofType(Quantity)` needs `onsetAge` — by `fhir-ancestors-strict`, as
+  ofType itself decides; a System type narrows nothing). The first step follows navigate.rkt's
+  `absent-plan` (now exported with `defined-names`): the type's own name or an ancestor's is the
+  resource, another resource type's name has no Need (it raises). The LAW — an expression with a
+  Need answers no item, and raises nothing, in a resource whose JSON holds none of the keys — is
+  held by the tree walker (`tests/evaluator-harness.rkt` `check-needs`, from evaluator-test.rkt)
+  over every search branch and example as published (5,915 decided of 10,413; the floor is 5,800)
+  and over each example read again with the Need's keys taken out (3,660): 0 answer something.
+  `need-met?` is provided WITHOUT a contract (the wrapper cost 0.2 µs a call, a third of what the
+  question saves). `FHIRPATH_EXPERIMENT_OFF=NEEDS` says nothing of any expression.
+- **`node-children`** is one walk of the type's names in definition order with an early stop;
+  `node-children/definition` is the old form and the module's test holds the two equal over every
+  node of `tests/inputs` and constructed ones (fields the type lacks, an empty list, an unknown type).
+- **tests/bench.rkt** times by CPU time outside collection (`cpu`: wall time moved by a third
+  between two runs of one build) and its search workload skips as a store does.
+- Measured (three alternations in one build): search 0.52 -> 0.30 µs an evaluation; constraints
+  1.14-1.26 -> 0.97-1.02. fhir-server's index extraction 89-93 -> 74-75 µs a resource. Floors
+  unchanged: R5 1044/1044, R4 932/934, UCUM 573/573; tests 637 -> 1,563 (navigate's walk over the
+  inputs and the Need's cases are most of them).
+- Lessons: (1) a profile of the CONSUMER is where to look once the engine's own bench is flat —
+  fml's run was two fifths the foundation's `full-field-specs`, rebuilt for every element written,
+  and a tenth its own table of externals (fml's CLAUDE.md); (2) time by CPU on this machine, and
+  alternate the arms; a single pair of wall-clock runs showed the skip as a LOSS.
+

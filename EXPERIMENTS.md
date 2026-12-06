@@ -92,6 +92,39 @@ Two things the consumers showed that the engine's own benchmark could not:
 FHIRPath itself was about 15% of index extraction when this began; what is left there is reading
 the JSON into typed nodes (a quarter) and building the index rows.
 
+## Second pass (2026-12-06)
+
+Measured first again, on the engine's bench and on the three consumers. Three things showed:
+two thirds of the search workload's evaluations select nothing (6,565 of 10,413) and each costs
+what one that selects something costs; `children()`/`descendants()` were two fifths of the
+constraint workload; and a map run was no longer FHIRPath's (below, "What the profiles said was
+not FHIRPath"). The bench now times by this process's CPU time outside garbage collection: on
+this machine wall time moved by a third between two runs of one build.
+
+| # | technique | hypothesis | result | kept |
+|---|---|---|---|---|
+| 5 | **strictness analysis** (`needs.rkt`: `fhirpath-needs`, `need-met?`). A path step and the functions that keep nothing as nothing (`where`, `first`, `ofType`, `extension`, `resolve` …) are strict: an expression built of them alone is empty when the element it starts from is. So what an expression NEEDS of a resource is a set of JSON keys (`birthDate`, `_birthDate`; a choice element's members, narrowed by a type test straight after it: `value.ofType(Quantity)` needs `valueQuantity`), and a resource with none of them is not asked | most search parameters of a type select nothing in a given resource, and proving it costs an evaluation | 9,575 of the 10,413 search branches have a Need; 5,915 of the 6,565 empty evaluations are decided by a few key probes (4,932 before the narrowing by type). Search workload 0.52 → 0.30 µs an evaluation (three alternations, the off arm 0.52–0.90). The law — an expression answers no item in a resource without its Need's keys — is held by the tree walker over those jobs and over each example read again with the keys taken out (3,660): 0 answer something | yes (`NEEDS`) |
+| 6 | `children()` in one walk: the type's element names in the definition's order, each asked of the node's fields, stopping when every field has been taken (`node-children`; the old two passes over the names, a filter then a map, are kept as the definition and the module's test holds the two equal over every node of the suite's inputs) | the names of a type were filtered against the node's fields and the survivors looked up again: a resource type has forty names and a node a handful of fields | constraints 1.14 / 1.26 / 1.19 → 0.97 / 1.02 / 1.01 µs (three alternating rounds): −16% | yes |
+| 7 | the hot predicate without a contract (`need-met?` is provided plainly) | a contract's wrapper on a question asked for every parameter of every resource | the wrapper cost 0.2 µs a call — a third of what the question saves: the off arm, which only calls it, went 0.52 → 0.73 µs with the contract on | yes |
+
+### What the second pass gave the consumers
+
+| consumer | what was measured | before | after | |
+|---|---|---|---|---|
+| fhir-server, index extraction | as above; CPU time outside collection, the minimum of 15 rounds, three alternations of the two arms in one build | 89–93 µs a resource | 74–75 µs | −19% (a branch whose Need the resource's JSON does not meet is not run) |
+| fml, a map | as above | 350–385 µs a run | 190–210 µs | −43%: not FHIRPath's (next) |
+| sql-on-fhir, a view | as above | 24–25 µs a resource | 25–26 µs | none: nothing changed for it; its profile is two fifths the typed read of the JSON and a sixth the regular expression of `getReferenceKey` |
+
+### What the profiles said was not FHIRPath
+
+- **A map run** spent two fifths of its time rebuilding the list of a type's fields
+  (`full-field-specs`, the foundation's) for every element it wrote; the list is remembered per
+  type now, for as long as the type registry is what it was. A tenth more went into turning the
+  rule's whole scope into a table of externals at every evaluation; an expression is now given
+  only the variables it names (its path heads and `%externals`, read from the AST once).
+- **Index extraction** is now a third the typed read of the JSON, a fifth making the rows, and
+  the rest lists; FHIRPath's closures are about a tenth.
+
 ## Not built, with the reason
 
 - **Paths specialised by the static pass's types** (the field of each step resolved when the
@@ -102,5 +135,11 @@ the JSON into typed nodes (a quarter) and building the index rows.
 - **Search parameters that share a path's first steps evaluated together** (`Observation.code`,
   `Observation.code.coding`, … walk the same nodes). After 3 and 4 an expression of two steps
   costs under half a microsecond; the rows made from its values cost more.
+- **The Need used by views and constraints.** A view's column over an absent element is a null
+  cell either way and costs half a microsecond to find out; a constraint is evaluated at an
+  element that is there. The store is where two evaluations in three are of nothing.
+- **A store's parameters indexed by the key they need** (walk the resource's keys and run only the
+  parameters filed under them, where each parameter is now asked "is one of your keys here?").
+  After 5 the question is a few probes a parameter — about a twentieth of extraction.
 - **Fusing `where(…).exists()` and the like** (stop at the first item that holds): it would skip
   an error a later item raises, which the walker reports. The two evaluators must agree.

@@ -24,6 +24,10 @@
   [navigate       (-> list? symbol? list?)]        ; a collection . member -> a collection
   [navigator      (-> symbol? (-> list? list?))]   ; navigate for one member name, made once per step
   [node-children  (-> any/c list?)]                ; all immediate children (for children()/descendants)
+  ;; what a step `name` does of a node of `type` that holds no field of that name: the node itself
+  ;; ('self), an error ('foreign), or the choice members to read
+  [absent-plan    (-> symbol? symbol? (or/c 'self 'foreign (listof symbol?)))]
+  [defined-names  (-> symbol? (listof symbol?))]   ; a type's element names, in its definition's order
   [all-schema-fields (-> symbol? (listof any/c))]
   [choice-members-for (-> symbol? symbol? (listof symbol?))] ; a choice element's member keys (value -> valueQuantity …)
   [element-name-of (-> symbol? symbol? symbol?)]   ; a field key as FHIRPath names it (valueQuantity -> value)
@@ -180,6 +184,35 @@
   (cond
     [(fhir? item)
      (define fields (fhir-fields item))
+     (define count (hash-count fields))
+     ;; the defined elements the node holds, in the definition's order; `found` counts them, so the
+     ;; walk stops when every field is placed and (nearly always) nothing is left to sort after
+     (let loop ([names (defined-names (fhir-type item))] [found 0] [acc '()])
+       (cond
+         [(= found count) (reverse acc)]
+         [(null? names) (append (reverse acc) (undefined-children item fields))]
+         [else
+          (define v (hash-ref fields (car names) no-field))
+          (cond [(eq? v no-field) (loop (cdr names) found acc)]
+                [(pair? v) (loop (cdr names) (add1 found) (append (reverse v) acc))]
+                [(null? v) (loop (cdr names) (add1 found) acc)]
+                [else (loop (cdr names) (add1 found) (cons v acc))])]))]
+    [(primitive-type? item) (element-extension item)]
+    [else '()]))
+
+;; undefined-children : Node hash -> (listof Item)   the values of the fields its type does not
+;; define, by name
+(define (undefined-children item fields)
+  (define defined (defined-names (fhir-type item)))
+  (append-map (lambda (k) (listify (hash-ref fields k)))
+              (sort (filter (lambda (k) (not (memq k defined))) (hash-keys fields)) symbol<?)))
+
+;; node-children/definition : Item -> (listof Item)   node-children as it is defined (the walk
+;; above is held to it in the test): the defined fields held, in order, then the others by name
+(define (node-children/definition item)
+  (cond
+    [(fhir? item)
+     (define fields (fhir-fields item))
      (define defined (defined-names (fhir-type item)))
      (define (values-of k) (listify (hash-ref fields k)))
      (append (append-map values-of (filter (lambda (k) (hash-has-key? fields k)) defined))
@@ -206,6 +239,25 @@
   (check-not-false (memq 'birthDate (defined-names 'Patient)))
   (check-equal? (node-children (fhir 'CodeableConcept (hasheq 'text "t" 'coding (list (fhir 'Coding (hasheq 'code "c"))))))
                 (list (fhir 'Coding (hasheq 'code "c")) "t"))
+  ;; the walk is its definition: over every node of the suite's inputs (read leniently), and over
+  ;; nodes with a field the type does not define, an empty list, and fields given out of order
+  (let ()
+    (local-require racket/runtime-path json (only-in fhir/serialize/from-json from-json) (only-in fhir/result/result ok? ok-value))
+    (define inputs (build-path (let-values ([(dir _n _d) (split-path (variable-reference->module-source (#%variable-reference)))]) dir) "tests" "inputs"))
+    (define compared
+      (for/sum ([f (in-list (directory-list inputs #:build? #t))] #:when (regexp-match? #rx"[.]json$" (path->string f)))
+        (define r (from-json (call-with-input-file f read-json) #:lenient? #t))
+        (let walk ([item (and (ok? r) (ok-value r))])
+          (cond [(not item) 0]
+                [else (define children (node-children item))
+                      (check-equal? children (node-children/definition item))
+                      (add1 (for/sum ([c (in-list children)]) (walk c)))]))))
+    (check-true (> compared 500) (format "~a nodes compared" compared))
+    (for ([n (list (fhir 'Reference (hasheq 'zzz 1 'display "Amy" 'aaa (list 2 3) 'reference "Patient/a"))
+                   (fhir 'CodeableConcept (hasheq 'coding '() 'text "t"))
+                   (fhir 'CodeableConcept (hasheq))
+                   (fhir 'NoSuchType (hasheq 'b 1 'a 2)))])
+      (check-equal? (node-children n) (node-children/definition n))))
   (check-true (resource-type-name? 'Patient))
   (check-false (resource-type-name? 'HumanName))
   (check-false (resource-type-name? 'name))

@@ -5,7 +5,7 @@
 @(require (only-in scribble/core element)
           (for-label racket/base racket/contract
                      fhirpath/parser/parse fhirpath/eval fhirpath/value fhirpath/print
-                     fhirpath/analyze fhirpath/terminology fhirpath/environment
+                     fhirpath/analyze fhirpath/needs fhirpath/terminology fhirpath/environment
                      fhirpath/decimal fhirpath/quantity fhirpath/ucum fhirpath/temporal-ops
                      fhirpath/types fhirpath/error fhirpath/render fhirpath/workspace fhirpath/support))
 @; fp, sh : an expression or a command in a sentence, exactly as typed (tt would turn -- into a dash
@@ -583,6 +583,33 @@ the loop (measured over FHIR's search parameters and constraints).}
 @defproc[(fp-eval [ast any/c] [focus list?] [env env?]) list?]{
 The evaluator proper: @racket[ast] over the focus collection in an environment built with
 @racket[make-env].}
+
+@subsection[#:style 'unnumbered]{@tt{fhirpath/needs}}
+@defmodule[fhirpath/needs]
+
+For a program that asks many expressions of each resource, as a store does when it indexes one:
+most select nothing, and for a path that is decided by which keys the resource's JSON holds.
+
+@defproc[(fhirpath-needs [ast any/c] [type (or/c symbol? #f)]) (or/c #f (listof symbol?))]{
+What the expression needs of a resource of @racket[type] before it can select anything: a list
+of keys of the resource's JSON object. A resource that holds none of them is one in which the
+expression answers no item, so it need not be evaluated. For @fp{Patient.birthDate} the keys are
+@tt{birthDate} and @tt{_birthDate}; for a choice element each member's
+(@fp{Observation.value.ofType(Quantity)}: @tt{valueQuantity}, @tt{_valueQuantity}). The answer is
+@racket[#f] when nothing can be said, which is so for any expression that answers something of
+nothing (@fp{Patient.name.exists()}, @fp{Patient.name.count()}) and for anything but a path of
+steps, indexers, type tests, unions and the functions that keep nothing as nothing
+(@tt{where}, @tt{select}, @tt{first}, @tt{ofType}, @tt{extension}, @tt{resolve} and their kind).}
+@defproc[(need-met? [need (or/c #f list?)] [json hash?]) boolean?]{
+Whether the resource whose JSON object is @racket[json] holds one of the keys, or @racket[need] is
+@racket[#f]: that is, whether the expression has to be evaluated.
+
+@racketblock[
+(define ast (parse-fhirpath "Patient.deceased.ofType(dateTime)"))
+(define need (fhirpath-needs ast 'Patient))
+(define run (fhirpath-procedure ast #f))
+(for/list ([json (in-list patients-json)] [node (in-list patients)])
+  (if (need-met? need json) (run (list node)) '()))]}
 
 @subsection[#:style 'unnumbered]{@tt{fhirpath/analyze}}
 @defmodule[fhirpath/analyze]

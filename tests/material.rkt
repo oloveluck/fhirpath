@@ -22,7 +22,7 @@
          (only-in "../analyze.rkt" analyze)
          (only-in "../eval.rkt" eval-fhirpath))
 
-(provide examples search-jobs constraint-jobs suite-jobs)
+(provide examples examples+json search-jobs constraint-jobs suite-jobs)
 
 (define (entry-json e) (if (pair? e) (cdr e) e))
 (define (parsed text) (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-fhirpath text)))
@@ -30,13 +30,16 @@
 
 ;; ---- the material -----------------------------------------------------------------------------
 ;; examples : (listof Node)   US Core's published examples of registered resource types
-(define (examples guide)
+(define (examples guide) (map car (examples+json guide)))
+
+;; examples+json : (listof (cons Node JSON))   each example with the JSON it was read from
+(define (examples+json guide)
   (define-values (_m _r exs) (read-package guide))
   (for*/list ([e (in-list exs)] [j (in-value (entry-json e))]
               #:when (and (hash? j) (string? (hash-ref j 'resourceType #f))
                           (type-registered? (string->symbol (hash-ref j 'resourceType))))
               [n (in-value (node-of j))] #:when n)
-    n))
+    (cons n j)))
 
 ;; union-branches : ast -> (listof ast)   the operands of a top-level `|`
 (define (union-branches ast)
