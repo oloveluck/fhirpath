@@ -468,3 +468,48 @@ FHIRPath question.
 `raco fhirpath '<expr>' resource.json --fhir-version 4.0.1|5.0.0|6.0.0-ballot4` (also `6.0.0`, `R4`
 …: the foundation's `fhir/release` reads it; `--r4`, `--r5`, `--r6` stay as short forms). A version
 the toolkit does not read is one line, exit 2. `evaluate` takes any such text. `tests/cli-test.rkt`.
+
+## Two evaluators, a staged entry, a cache at each step (2026-12-06; `EXPERIMENTS.md`)
+The owner: "Using some programming language techniques to make fhirpath more efficient would be
+high leverage. Would impact many of the languages that build on it". `EXPERIMENTS.md` is the
+research log (hypothesis, benchmark, result, kept or not — as cql's); in short:
+- **Measured first**: a short path (`Patient.gender`) cost ~0.8 µs through `eval-fhirpath`, the
+  evaluation itself ~180 ns. The rest was the entry: a contracted keyword `make-env` (244 ns),
+  `eval-fhirpath`'s keyword contract and the static verdict looked up again (~200 ns), a consumer's
+  `with-handlers` (~180 ns). Most published expressions are that short.
+- **eval.rkt holds two evaluators, one semantics** (as cql's interp.rkt): `walk` (`fp-eval/tree`)
+  is the tree walker and the reference; `compile-fp`/`compile-node` is the same recursion with each
+  clause answering a `(coll env -> coll)` closure, kept per AST node in an ephemeron table that is
+  emptied when `type-registry-generation` moves. `fp-eval` runs the compiled form
+  (`FHIRPATH_EVALUATOR=tree` for a process). Literals are computed ahead unless computing one
+  raises; a call's function and arity are found once (`function-applier` in functions.rkt; an
+  invalid call still raises when it RUNS); `union-branch` is applied when a union is compiled.
+- **`fhirpath-procedure : ast ['strict|'lenient|#f] -> (roots [externals] -> items)`** is the
+  entry for a consumer that asks one expression of many inputs: the compiled form, and the static
+  pass's verdict per root type (the last type that passed is one pair; another type asks `analyze`,
+  which remembers), are paid when it is made; the environment is built with no contract. It
+  answers exactly what `eval-fhirpath` does (the tests hold it to that). `eval-fhirpath` itself is
+  the same thing without the keeping.
+- **`navigator : name -> (coll -> coll)`** (navigate.rkt) is a path step with an inline cache: it
+  asks the node for the field; for a node type that LACKS the name it keeps a Plan — `'self` (the
+  name is the type or an ancestor: a path's head), `'foreign` (another resource type: the error),
+  or the choice members to read — as one pair replaced whole. Held to `navigate` in its test.
+- **Held**: `tests/evaluator-test.rkt` (R4) and `tests/evaluator-r5-test.rkt`, through
+  `tests/evaluator-harness.rkt` over `tests/material.rkt`: the walker against the compiled
+  evaluator, a fresh procedure, the same procedure again and `eval-fhirpath` — 17,727 outcomes
+  (both suites strict and lenient, every R4 core and US Core search parameter and constraint over
+  US Core's examples, expressions over several inputs), 0 differ. A planted slip in the step cache
+  (the first choice member only) fails four groups. Floors unchanged: R5 1044/1044, R4 932/934,
+  UCUM 573/573; tests 579 -> 637.
+- **Measured** (`tests/bench.rkt`: search / constraints / suite, µs an evaluation, arms switched in
+  one build with `FHIRPATH_EVALUATOR=tree` and `FHIRPATH_EXPERIMENT_OFF=PROCEDURE,STEP_CACHE`):
+  walker with the old entry 0.95 / 2.2 / 2.8; compiled 0.83 / 1.87 / 2.8; with the procedure 0.65 /
+  1.4 / 2.2; with the step cache 0.49 / 1.1–1.4 / 2.2–2.7. Consumers, each moved onto the
+  procedure in its own repository: index extraction 131 -> 87 µs a resource, a view 32 -> 24 µs a
+  resource, a map run 475 -> 355 µs, validation unchanged (FHIRPath is not among its costs).
+- **The lesson for callers**: the verdicts and the compiled forms are remembered by the AST's
+  IDENTITY. A caller that rewrites an expression into a new AST at every evaluation (fml did, to
+  turn rule variables into externals) pays the check and the compiler every time — with the
+  compiled evaluator alone a map run got 10% SLOWER. Keep the rewritten AST (fml's `readied`).
+- eval.rkt still requires the engine's modules through their `unchecked` submodules
+  (contracts-test); `fp-eval/tree` and `fp-eval/compiled` are exported for the tests.

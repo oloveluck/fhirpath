@@ -22,6 +22,7 @@
 (provide
  (contract-out #:unprotected-submodule unchecked
   [navigate       (-> list? symbol? list?)]        ; a collection . member -> a collection
+  [navigator      (-> symbol? (-> list? list?))]   ; navigate for one member name, made once per step
   [node-children  (-> any/c list?)]                ; all immediate children (for children()/descendants)
   [all-schema-fields (-> symbol? (listof any/c))]
   [choice-members-for (-> symbol? symbol? (listof symbol?))] ; a choice element's member keys (value -> valueQuantity …)
@@ -64,6 +65,46 @@
     [else '()]))
 
 (define (listify v) (if (list? v) v (list v)))
+
+;; navigator : Symbol -> (Coll -> Coll)   `navigate` for one member name, as a step of a compiled
+;; path keeps it. What a node that does NOT hold the name answers depends only on the node's type
+;; (the name is the type itself or an ancestor; another resource type; a choice element's members;
+;; nothing), so the step remembers that Plan for the last type it met — an inline cache. A path
+;; walks one type item after item, and most steps of a search parameter find nothing: this is the
+;; common case. The cache is one pair, replaced whole (two threads may share a step).
+;; A Plan is 'self | 'foreign | (listof Symbol) — the choice members to read, possibly none
+(define (navigator name)
+  (define cache (cons #f '()))                      ; (type . Plan) of the last type met
+  (define (plan type)
+    (define c cache)
+    (if (eq? (car c) type)
+        (cdr c)
+        (let ([p (absent-plan type name)]) (set! cache (cons type p)) p)))
+  (define (step item)
+    (cond
+      [(fhir? item)
+       (define held (fhir-ref item name no-field))
+       (cond
+         [(not (eq? held no-field)) (listify held)]
+         [else
+          (define p (plan (fhir-type item)))
+          (cond [(null? p) '()]
+                [(eq? p 'self) (list item)]
+                [(eq? p 'foreign) (fp-error 'semantic (format "~a is not the context (~a)" name (fhir-type item)))]
+                [(null? (cdr p)) (field-values item (car p))]
+                [else (append-map (lambda (m) (field-values item m)) p)])])]
+      [else (navigate-one item name)]))
+  (lambda (coll)
+    (cond [(null? coll) '()]
+          [(null? (cdr coll)) (step (car coll))]
+          [else (append-map step coll)])))
+
+;; absent-plan : Symbol Symbol -> Plan   what `navigate-one` does for a node of `type` that does not
+;; hold `name`, in its order
+(define (absent-plan type name)
+  (cond [(or (eq? name type) (and (memq name (fhir-ancestors type)) (memq 'Resource (fhir-ancestors name)))) 'self]
+        [(resource-type-name? name) 'foreign]
+        [else (choice-members-for type name)]))
 
 ;; A step asks a node for ONE field (`fhir-ref`, without its contract: one lookup, where
 ;; `fhir-has?` then `fhir-ref` through fhir/model/node's contracts were about a quarter of
@@ -175,4 +216,12 @@
   (check-equal? (navigate (list obs) 'Observation) (list obs))
   (check-equal? (navigate (list obs) 'Resource) (list obs))
   (check-equal? (navigate (list obs) 'subject) '())
-  (check-exn #rx"Patient is not the context" (lambda () (navigate (list obs) 'Patient))))
+  (check-exn #rx"Patient is not the context" (lambda () (navigate (list obs) 'Patient)))
+  ;; a navigator is navigate for its name, whatever types it meets in turn
+  (define pat (fhir 'Patient (hasheq 'active #t 'deceasedBoolean #f)))
+  (for ([name '(status value Observation Resource subject active deceased Patient DomainResource)])
+    (define nav (navigator name))
+    (for ([coll (list (list obs) (list pat) (list obs pat obs) '() (list "text" 7))])
+      (define (answer f) (with-handlers ([exn:fp? exn-message]) (f)))
+      (check-equal? (answer (lambda () (nav coll))) (answer (lambda () (navigate coll name)))
+                    (format "~a over ~a" name coll)))))

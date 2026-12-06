@@ -52,7 +52,9 @@
           [function-known? (-> symbol? boolean?)]
           ;; #f, or a box of the references resolve() looked for and did not find (newest first)
           [current-unresolved-references (parameter/c (or/c #f box?))]
-          [apply-function  (-> symbol? list? (listof any/c) any/c procedure? list? list?)]))
+          [apply-function  (-> symbol? list? (listof any/c) any/c procedure? list? list?)]
+          ;; apply-function with the function found and its arity checked once (the compiled evaluator)
+          [function-applier (-> symbol? (listof any/c) procedure? procedure?)]))
 ;; In-package callers require (submod "functions.rkt" unchecked): the same names without their
 ;; contracts (the contracts are for callers outside the package).
 
@@ -81,6 +83,28 @@
       ((fn-proc f) subject arg-asts env ev)
       ;; each argument evaluates in its own scope frame (sibling args are independent)
       ((fn-proc f) subject (map (lambda (a) (ev a focus (env-clone-vars env))) arg-asts) env ev)))
+
+;; function-applier : Symbol (listof ast) Evaluator -> (Coll Env Coll -> Coll)   apply-function for
+;; one call, decided once: the function looked up and its arity checked when the call is compiled,
+;; not each time it runs. The procedure takes the subject, the environment and the focus. A call
+;; that apply-function would refuse (no such function, a wrong number of arguments) still raises
+;; when it runs, and only then.
+(define (function-applier name arg-asts ev)
+  (define f (hash-ref TABLE name #f))
+  (define n (length arg-asts))
+  (cond
+    [(or (not f) (< n (fn-min f)) (> n (fn-max f)))
+     (lambda (subject env focus) (apply-function name subject arg-asts env ev focus))]
+    [(fn-lazy? f)
+     (define proc (fn-proc f))
+     (lambda (subject env focus) (proc subject arg-asts env ev))]
+    [(null? arg-asts)
+     (define proc (fn-proc f))
+     (lambda (subject env focus) (proc subject '() env ev))]
+    [else
+     (define proc (fn-proc f))
+     (lambda (subject env focus)
+       (proc subject (map (lambda (a) (ev a focus (env-clone-vars env))) arg-asts) env ev))]))
 
 ;; not-implemented : (hash Symbol -> String)   functions FHIR or the current build defines that this
 ;; engine does not, and what each would need; using one says so (it was "unknown function")

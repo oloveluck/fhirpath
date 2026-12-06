@@ -15,6 +15,7 @@ The official suites are vendored (`tests/vendor`) and each run is held to a floo
 | The parser against the published grammar (`tests/descent-test.rkt`) | expressions are read by a hand-written parser; the parser generated from the vendored fhirpath.g4 (FHIRPath 3.0.0's; brag) stays the reference and the reader of every error: both must give the same tree or the same error at the same place, over the suites, every SearchParameter and constraint expression of six packages, 3,000 generated expressions and 3,000 token soups | 0 disagreements |
 | FHIRPath 3.0.0's additions (`tests/fhirpath3-test.rkt`) | Long literals, `sort()` keys with `asc`/`desc`, instance selectors, each by the specification's own examples (its test archive has none of them) | 39/39 |
 | HL7's Java engine (fhir-examples `value-experiment/reference/`) | 172,527 pairs of an expression (R4 core and US Core search parameters and invariants, each search expression continued by one of 116 function or operator calls) and a resource (US Core's examples and changed copies), evaluated by both engines; a fifth of the expressions read, the rest only counted | the same answer on 129,564 of the 145,371 held-out pairs (89.1%; 85.5% before the three fixes it led to); 144,123 (99.1%) when a difference that is the reference's own departure from the specification counts as none. A second pass read those pairs (one more fix) and ran a fresh set nobody read — IPS's and mCODE's examples, 142,488 pairs: the same answer on 127,795 (89.7%), 141,834 (99.5%) with the reference's departures aside, 66 under no class |
+| Two evaluators, one answer (`tests/evaluator-test.rkt`, `tests/evaluator-r5-test.rkt`) | the tree walker is the reference; the compiled evaluator, `fhirpath-procedure` (fresh, and again with its caches warm) and `eval-fhirpath` must give the same items or the same error: HL7's R4 and R5 suites strict and lenient, every R4 core and US Core search parameter and constraint over US Core's examples, expressions over several inputs of mixed types | 0 of 17,727 outcomes differ |
 | The command line (`tests/cli-test.rkt`) | two expressions and an empty one are one-line syntax errors (exit 1); a search parameter of several types runs over a resource of one of them | passes |
 
 The two R4 misses are known and deliberate:
@@ -32,4 +33,5 @@ raco test .                 # unit tests, in every module
 raco fhirpath --tck r5      # the R5 suite (floor 1044)
 raco fhirpath --tck r4      # the R4 suite (floor 932)
 raco fhirpath --ucum-tck    # the UCUM tests (floor 573)
+racket tests/bench.rkt      # what an evaluation costs (EXPERIMENTS.md says how to read it)
 ```

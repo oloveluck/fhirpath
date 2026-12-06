@@ -526,6 +526,10 @@ read. On those the two give the same answer on 90 in 100 pairs; on 99.5 in 100 w
 differences that are the Java engine's own departures from the specification are set aside.
 Reading the differences found four mistakes of this engine, now fixed. The comparison lives in
 the @tt{fhir-examples} repository.}
+@item{The engine has two evaluators, a tree walker and a compiler to closures that programs run
+by default. Both are run over the two suites, every search parameter and every constraint of the R4
+core and US Core over US Core's examples (about 17,000 evaluations): they must give the same items
+or the same error every time, and they do.}
 @item{Every expression in the repository's @tt{guide.md} is parsed and its worked examples are
 replayed through the command line, so what it shows is what you get.}
 @item{Expressions are read by a hand-written parser, for speed. The parser generated from the
@@ -562,6 +566,20 @@ ran out, and "the expression is empty" when there is nothing to parse.}
 Evaluates @racket[ast] with @racket[root] as the input collection and returns the result collection.
 When @racket[root] is a single typed node, @racket[analyze] checks the expression against its type
 first.}
+@defproc[(fhirpath-procedure [ast any/c] [check (or/c 'strict 'lenient #f) 'strict])
+         (->* (list?) (hash?) list?)]{
+The expression made ready to run many times: a procedure of the input collection and, optionally,
+the @tt{%} externals, answering what @racket[eval-fhirpath] answers. What does not depend on the
+input is done once, when the procedure is made or first meets a type: the expression is compiled,
+and the check before running (@racket['strict], @racket['lenient], or @racket[#f] for none) is made
+once for each type of input. Use it when one expression is asked of many resources:
+
+@racketblock[
+(define given (fhirpath-procedure (parse-fhirpath "Patient.name.given")))
+(for/list ([p (in-list patients)]) (given (list p)))]
+
+For a short path that takes a third to a half less time than calling @racket[eval-fhirpath] in
+the loop (measured over FHIR's search parameters and constraints).}
 @defproc[(fp-eval [ast any/c] [focus list?] [env env?]) list?]{
 The evaluator proper: @racket[ast] over the focus collection in an environment built with
 @racket[make-env].}

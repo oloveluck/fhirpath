@@ -1,0 +1,36 @@
+#lang racket/base
+
+;;; evaluator-test.rkt — the compiled evaluator against the tree walker (evaluator-harness.rkt),
+;;; over FHIR R4: every R4 core and US Core SearchParameter branch over US Core's examples, every
+;;; constraint of each example's StructureDefinition at its elements, and HL7's R4 suite, strict
+;;; and lenient. Skipped (with a note) when fhir-spec is not installed.
+
+(require racket/runtime-path
+         (only-in fhir/r4/schemas)
+         (only-in fhir/spec-package spec-package-path)
+         "material.rkt" "evaluator-harness.rkt")
+
+(define-runtime-path suite "vendor/tests-fhir-r4.xml")
+(define-runtime-path inputs "inputs-r4")
+(define core (spec-package-path "hl7.fhir.r4.core.tgz" #:optional? #t))
+(define us-core (spec-package-path "hl7.fhir.us.core.tgz" #:optional? #t))
+
+(define tests (suite-jobs suite inputs))
+(compare-evaluators "HL7 R4 suite, strict" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'strict)))
+(compare-evaluators "HL7 R4 suite, lenient" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'lenient)))
+(cond
+  [(not (and core us-core)) (printf "evaluator-test: the package workloads are skipped (fhir-spec is not installed)\n")]
+  [else
+   (define nodes (examples us-core))
+   (compare-evaluators "search parameters over US Core's examples"
+                       (for/list ([j (in-list (search-jobs nodes (list core us-core)))])
+                         (list (cdr j) (list (car j)) (hash) #f)))
+   (compare-evaluators "constraints over US Core's examples"
+                       (for/list ([j (in-list (constraint-jobs nodes core))])
+                         (define root (list (vector-ref j 0))) (define focus (list (vector-ref j 1)))
+                         (list (vector-ref j 2) focus (hash "resource" root "rootResource" root "context" focus) 'lenient)))
+   ;; several inputs at once (no one type to seed the static pass): every search branch over every
+   ;; example of its type together, and over two examples of different types
+   (compare-evaluators "several inputs" #:mostly-values? #f      ; a path rooted at one type over another is an error
+                       (for/list ([j (in-list (search-jobs nodes (list core us-core)))] [k (in-naturals)] #:when (zero? (modulo k 7)))
+                         (list (cdr j) (list (car j) (list-ref nodes (modulo k (length nodes))) (car j)) (hash) 'lenient)))])
