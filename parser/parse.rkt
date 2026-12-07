@@ -2,19 +2,20 @@
 
 ;;; parse.rkt — the FHIRPath parse API: string -> AST.
 ;;;
-;;; Shared by the library and the (future) #lang reader. A text is read by the parser
-;;; (descent.rkt: recursive descent, written by hand) straight to the compact prefab AST; a text
-;;; that is no FHIRPath is refused at a token, and the diagnostic is made from that token here.
-;;; The brag grammar (grammar.rkt, from the published fhirpath.g4) publishes what the parser reads;
-;;; it is loaded by the tests alone (the `grammar` submodule below is its side of
-;;; tests/descent-test.rkt, which holds the two to one answer).
+;;; Shared by the library and the (future) #lang reader. A text is cut into tokens by the
+;;; tokenizer (lexer.rkt) and read by the parser (descent.rkt: recursive descent) straight to the
+;;; compact prefab AST — both written by hand; a text that is no FHIRPath is refused at a token,
+;;; and the diagnostic is made from that token here.
+;;; What they read is PUBLISHED three ways, none of which runs: the token rules (lexer-rules.rkt, a
+;;; generated lexer), the brag grammar (grammar.rkt) and HL7's own fhirpath.g4 (tests/vendor). The
+;;; tests hold each to the code in use: tests/lexer-test.rkt, tests/descent-test.rkt (the `grammar`
+;;; submodule below is its side) and tests/antlr-test.rkt (ANTLR itself, asked of the g4).
 ;;; A parse failure raises exn:fail:diagnostic (the harness maps it to a `syntax` invalid-test
 ;;; outcome).
 
 (require racket/contract
-         (only-in brag/support srcloc-token? srcloc-token-token token-struct-type token-struct-val token-struct? token-struct-skip? token-struct-offset
-                  token-struct-line token-struct-column token-struct-span)
          (only-in fhir/diagnostic raise-diagnostic refusal-diagnostic diagnostic loc)
+         "token.rkt"
          "lexer.rkt"
          "ast.rkt"
          "descent.rkt")
@@ -37,79 +38,66 @@
                    (raise-diagnostic
                     (diagnostic 'fhirpath 'parse 'error
                                 (format "unexpected `;`: one expression is expected, this is ~a" (length program))
-                                (separator-loc (lex str))))))))
+                                (separator-loc (tokenize str))))))))
 
-;; lex : string -> (listof token)   every token of the text, skipped ones (space, comments) included
-(define (lex str) (collect (tokenize (open-input-string str))))
+;; token-loc : Token -> loc   where a token stands
+(define (token-loc t)
+  (loc #f (tok-line t) (let ([c (tok-column t)]) (and c (add1 c)))
+       (tok-offset t) (tok-span t)))
 
-;; separator-loc : (listof token) -> loc|#f   where the first `;` stands (the grammar has `;` between
+;; separator-loc : (listof Token) -> loc|#f   where the first `;` stands (the grammar has `;` between
 ;; the expressions of a program only; one inside a string is part of a STRING token)
 (define (separator-loc toks)
-  (for/first ([t (in-list toks)]
-              #:when (let ([k (probe-token t)]) (and k (equal? (format "~a" (token-struct-type k)) ";"))))
-    (define k (probe-token t))
-    (loc #f (token-struct-line k) (let ([c (token-struct-column k)]) (and c (add1 c)))
-         (token-struct-offset k) (token-struct-span k))))
+  (for/first ([t (in-list toks)] #:when (eq? (tok-type t) '|;|)) (token-loc t)))
 
 ;; a syntax error raises exn:fail:diagnostic (fhir/diagnostic): positioned, "the expression ends
 ;; after `x`" when the input runs out; a text with no token at all (nothing, space, a comment) is
 ;; "the expression is empty" (brag's own words for it were "unexpected no-tokens `#f`")
 ;; parse-fhirpath-program : String -> (listof AST)   the `;`-separated expressions of a text
 (define (parse-fhirpath-program str)
-  (define toks (lex str))
-  (define real (real-tokens toks))
+  (define real (tokenize str))
   (when (null? real)
     (raise-diagnostic (diagnostic 'fhirpath 'parse 'error "the expression is empty" #f)))
   (define answer (descend-program real))
-  (when (refused? answer) (raise-diagnostic (refusal str real answer)))
-  (check-bare-units! toks)
+  (when (refused? answer) (raise-diagnostic (refusal real answer)))
   answer)
 
-;; refusal : String (listof Token) Refused -> diagnostic   "unexpected `)`" at the token that cannot
+;; refusal : (listof Token) Refused -> diagnostic   "unexpected `)`" at the token that cannot
 ;; stand where it does; "the expression ends after `(`", at the last token, when the text ends too
-;; soon. A literal that is no text (a date, a Long) is quoted as the text writes it.
-(define (refusal str real r)
+;; soon. A literal that is no text (a date, a Long) is quoted as the text writes it. A word
+;; straight after a number is a unit that is none (below).
+(define (refusal real r)
   (define end? (= (refused-at r) (length real)))
-  (define t (list-ref real (if end? (sub1 (length real)) (refused-at r))))
-  (define value (token-struct-val t))
-  (define start (token-struct-offset t))
-  (define written
-    (if (and (not (string? value)) (not (symbol? value)) start (token-struct-span t))
-        (substring str (sub1 start) (+ (sub1 start) (token-struct-span t)))
-        value))
-  (refusal-diagnostic 'fhirpath (token-struct-type t) written
-                      (loc #f (token-struct-line t) (let ([c (token-struct-column t)]) (and c (add1 c)))
-                           (token-struct-offset t) (token-struct-span t))
-                      #:end? end? #:unit "expression"))
+  (define at (if end? (sub1 (length real)) (refused-at r)))
+  (define t (list-ref real at))
+  (or (and (not end?) (> at 0) (bare-unit (list-ref real (sub1 at)) t))
+      (refusal-diagnostic 'fhirpath (tok-type t) (written t) (token-loc t)
+                          #:end? end? #:unit "expression")))
 
-;; real-tokens : (listof token) -> (listof token-struct)   the tokens the parser reads (space and
-;; comments left out)
-(define (real-tokens toks) (filter values (map probe-token toks)))
+;; written : Token -> String|Symbol   the token as the text writes it
+(define (written t)
+  (define v (tok-val t))
+  (cond [(or (string? v) (symbol? v)) v]
+        [(boolean? v) (if v "true" "false")]
+        [(date-lit? v) (string-append "@" (date-lit-str v))]
+        [(datetime-lit? v) (string-append "@" (datetime-lit-str v))]
+        [(time-lit? v) (string-append "@T" (time-lit-str v))]
+        [(long-lit? v) (string-append (long-lit-digits v) "L")]
+        [else v]))
 
-;; check-bare-units! : (listof token) -> Void
+;; bare-unit : Token Token -> diagnostic | #f
 ;; a quantity's unit is a calendar duration word written bare (`5 days`) or a UCUM unit written as a
 ;; string (`5 'mg'`): the grammar's `unit` is dateTimePrecision | pluralDateTimePrecision | STRING.
-;; `5 mg` was read as `5 'mg'`; it is a parse error at the word. A NUMBER followed by an IDENTIFIER
-;; is always a quantity (`as`, `is`, `div`, … are tokens of their own), so the tokens decide it.
-(define (check-bare-units! toks)
-  (let loop ([ks (filter values (map probe-token toks))])
-    (when (and (pair? ks) (pair? (cdr ks)))
-      (define num (car ks)) (define unit (cadr ks))
-      (when (and (eq? (token-struct-type num) 'NUMBER) (eq? (token-struct-type unit) 'IDENTIFIER)
-                 (not (calendar-word? (symbol->string (token-struct-val unit)))))
-        (define word (symbol->string (token-struct-val unit)))
-        (raise-diagnostic
-         (diagnostic 'fhirpath 'parse 'error
-                     (format "`~a` is no calendar duration (year … millisecond, or a plural): a UCUM unit is quoted, ~a '~a'"
-                             word (token-struct-val num) word)
-                     (loc #f (token-struct-line unit) (let ([c (token-struct-column unit)]) (and c (add1 c)))
-                          (token-struct-offset unit) (token-struct-span unit)))))
-      (loop (cdr ks)))))
-;; probe-token : token|srcloc-token -> token-struct|#f   (skip tokens excluded)
-(define (probe-token t)
-  (define k (if (srcloc-token? t) (srcloc-token-token t) t))
-  (and (token-struct? k) (not (token-struct-skip? k)) k))
-(define (collect next) (let loop ([acc '()]) (define t (next)) (if (void? t) (reverse acc) (loop (cons t acc)))))
+;; A word after a number can be nothing else, so the parser refuses `5 mg` at the word; said here as
+;; what it is. (A calendar word in backticks is a name, not the word: the plain refusal.)
+(define (bare-unit number unit)
+  (and (eq? (tok-type number) 'NUMBER) (eq? (tok-type unit) 'IDENTIFIER)
+       (let ([word (symbol->string (tok-val unit))])
+         (and (not (calendar-word? word))
+              (diagnostic 'fhirpath 'parse 'error
+                          (format "`~a` is no calendar duration (year … millisecond, or a plural): a UCUM unit is quoted, ~a '~a'"
+                                  word (tok-val number) word)
+                          (token-loc unit))))))
 
 (module+ test
   (require fhir/diagnostic)
@@ -192,31 +180,37 @@
            (only-in brag/support token)
            (only-in fhir/diagnostic error-position))
   (provide brag-program brag-refused-at real-tokens-of)
-  ;; real-tokens-of : string -> (listof token-struct)   the tokens of a text, as the parser is given them
-  (define (real-tokens-of str) (real-tokens (lex str)))
-  (define (token-thunk ts) (lambda () (if (null? ts) (void) (begin0 (car ts) (set! ts (cdr ts))))))
-  ;; brag-program : (listof token-struct) -> (listof AST)   brag's tree, lowered; raises when the
+  ;; real-tokens-of : string -> (listof Token)   the tokens of a text, as the parser is given them
+  (define (real-tokens-of str) (tokenize str))
+  ;; token-thunk : (listof Token) -> (-> brag-token | void)   the tokens as brag's parser takes them
+  (define (token-thunk ts)
+    (lambda ()
+      (cond [(null? ts) (void)]
+            [else (define t (car ts))
+                  (set! ts (cdr ts))
+                  (token (tok-type t) (tok-val t) #:position (tok-offset t) #:line (tok-line t)
+                         #:column (tok-column t) #:span (tok-span t))])))
+  ;; brag-program : (listof Token) -> (listof AST)   brag's tree, lowered; raises when the
   ;; grammar does not read the tokens
   (define (brag-program real) (lower-program (g:parse-to-datum (token-thunk real))))
-  ;; error-at : (listof token-struct) -> an offset | #f   where brag's parser stops; #f when it reads them
+  ;; error-at : (listof Token) -> an offset | #f   where brag's parser stops; #f when it reads them
   (define (error-at real)
     (with-handlers ([exn:fail? error-position])
       (g:parse-to-datum (token-thunk real))
       #f))
-  ;; brag-refused-at : (listof token-struct) (listof token-struct) -> index | #f   the index of the
+  ;; brag-refused-at : (listof Token) (listof Token) -> index | #f   the index of the
   ;; token the published grammar cannot take, the number of tokens when they run out, #f when it
   ;; reads them. brag names the last token both when it cannot stand and when more is needed after
   ;; it; more is needed exactly when SOME token put after the last moves the error past it or makes
   ;; an expression (`kinds`: one token of each kind to try).
   (define (brag-refused-at real kinds)
     (define at (error-at real))
-    (define last-pos (and (pair? real) (token-struct-offset (car (reverse real)))))
+    (define last-pos (and (pair? real) (tok-offset (car (reverse real)))))
     (cond
       [(not at) #f]
-      [(< at last-pos) (for/first ([t (in-list real)] [k (in-naturals)] #:when (= (token-struct-offset t) at)) k)]
+      [(< at last-pos) (for/first ([t (in-list real)] [k (in-naturals)] #:when (= (tok-offset t) at)) k)]
       [(for/or ([kind (in-list kinds)])
-         (define after (error-at (append real (list (token (token-struct-type kind) (token-struct-val kind)
-                                                           #:position (+ last-pos 100000) #:line 1 #:column 0)))))
+         (define after (error-at (append real (list (tok (tok-type kind) (tok-val kind) (+ last-pos 100000) 1 0 1)))))
          (or (not after) (> after last-pos)))
        (length real)]
       [else (sub1 (length real))])))

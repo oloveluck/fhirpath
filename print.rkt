@@ -5,7 +5,8 @@
 ;;; The StructureMap resource carries conditions/expressions as STRINGS; the FML parser produces
 ;;; ASTs (fp-* prefabs), so emission needs a printer. A structural recursion over the FHIRPath data
 ;;; definition; parenthesization is conservative (every binop operand that is itself a binop is
-;;; wrapped), which is always correct if not always minimal.
+;;; wrapped; a type test where an arithmetic operator or a sign would otherwise take its left
+;;; side), which is always correct if not always minimal.
 
 (require racket/contract racket/match racket/string
          (only-in "parser/ast.rkt"
@@ -24,11 +25,12 @@
     [(fp-call #f name args) (format "~a(~a)" name (args->string args))]
     [(fp-call t name args) (format "~a.~a(~a)" (wrap-target t) name (args->string args))]
     [(fp-index t i) (format "~a[~a]" (wrap-target t) (fhirpath->string i))]
-    [(fp-binop op l r) (format "~a ~a ~a" (wrap l) (op->string op) (wrap r))]
-    [(fp-unop op o) (format "~a~a" op (wrap o))]
+    [(fp-binop op l r)
+     (format "~a ~a ~a" (wrap l) (op->string op) (if (memq op '(* / div mod + - &)) (wrap-test r) (wrap r)))]
+    [(fp-unop op o) (format "~a~a" op (wrap-test o))]
     [(fp-typeop op o ty) (format "~a ~a ~a" (wrap o) op ty)]
     [(fp-var kind) (symbol->string kind)]
-    [(fp-extern name) (format "%~a" name)]
+    [(fp-extern name) (format "%~a" (extern-name name))]
     [(fp-desc key) (format "~a desc" (fhirpath->string key))]
     [(fp-new type '()) (format "~a { : }" type)]
     [(fp-new type elements)
@@ -39,6 +41,20 @@
     [_ (format "~a" ast)]))
 
 (define (wrap x) (if (fp-binop? x) (format "(~a)" (fhirpath->string x)) (fhirpath->string x)))
+;; a type test on the right of an arithmetic operator, or under a sign, keeps its parentheses too:
+;; `1 + (a is T)` printed bare re-parses as `(1 + a) is T`, and `-(a is T)` as `(-a) is T`
+(define (wrap-test x)
+  (match x
+    [(fp-typeop _ _ _) (format "(~a)" (fhirpath->string x))]
+    [_ (wrap x)]))
+;; extern-name : String -> String   an external constant's name as the grammar reads one after `%`:
+;; bare when it is an identifier (a name of letters, digits and `_` that is not one of the words
+;; that are operators or literals only), else delimited — `%\`us-zip\``
+(define (extern-name name)
+  (if (and (regexp-match? #px"^[A-Za-z_][A-Za-z0-9_]*$" name)
+           (not (member name '("true" "false" "and" "or" "xor" "implies" "div" "mod"))))
+      name
+      (format "`~a`" (regexp-replace* #rx"[\\\\`]" name "\\\\&"))))
 ;; the target of `.member`, `.f()` or `[i]` binds tighter than every operator, so an operator
 ;; target must keep its parentheses: `(value as CodeableConcept).text` printed bare re-parses as
 ;; the qualified TYPE `CodeableConcept.text`, and `(a | b).first()` as `a | b.first()`
@@ -88,12 +104,23 @@
   (check-equal? (roundtrip "a.matches('\\\\d+')") "a.matches('\\\\d+')")
   (check-equal? (parse-fhirpath (roundtrip "x = 'it\\'s'")) (parse-fhirpath "x = 'it\\'s'"))
   (check-equal? (roundtrip "(-x).abs()") "(-x).abs()")
+  ;; a type test as an operand keeps its parentheses (`1 + a is T` is `(1 + a) is T`)
+  (check-equal? (roundtrip "1 + (a is T)") "1 + (a is T)")
+  (check-equal? (roundtrip "a is T + 1") "a is T + 1")
+  (check-equal? (roundtrip "a is T and b | c is U") "a is T and (b | c is U)")
+  (check-equal? (roundtrip "-(a is T)") "-(a is T)")
+  (check-equal? (roundtrip "a is T.exists()") "(a is T).exists()")
+  (check-equal? (roundtrip "- -a") "--a")
+  ;; an external constant's name: bare when it is an identifier, else delimited
+  (check-equal? (roundtrip "%resource.id = % `us-zip`") "%resource.id = %`us-zip`")
+  (check-equal? (roundtrip "%'a b' | %`div` | %'it`s'") "(%`a b` | %`div`) | %`it\\`s`")
   ;; print∘parse is a fixpoint: re-parsing the printed text yields the same AST
   ;; quantities: a calendar duration bare (it printed `5 'days'`), a UCUM unit quoted
   (check-equal? (roundtrip "%value + 5 days") "%value + 5 days")
   (check-equal? (roundtrip "1 'month'") "1 month")
   (check-equal? (roundtrip "4.0 'mg'") "4.0 'mg'")
   (check-equal? (roundtrip "1 '[in_i]'") "1 '[in_i]'")
-  (for ([s '("linkId.value in ('patient.sex')" "%value + 5 days" "iif(x, 'a', 'b')" "1.5 'mm[Hg]'")])
+  (for ([s '("linkId.value in ('patient.sex')" "%value + 5 days" "iif(x, 'a', 'b')" "1.5 'mm[Hg]'"
+             "1 + (a is T)" "a is T * 2 + 1" "a as S.T.f()[0]" "- - a" "%`us-zip`" "%'a\\\\b'" "x is sort" "Patient.day")])
     (check-equal? (parse-fhirpath (fhirpath->string (parse-fhirpath s)))
                   (parse-fhirpath s))))

@@ -33,10 +33,19 @@ jobs:
             "https://github.com/oloveluck/fhir.git?path=fhir-spec"
       - name: The FHIRPath and UCUM conformance suites (floor-ratcheted) and the smoke tests
         run: |
-          raco test support.rkt eval.rkt functions.rkt operators.rkt equality.rkt decimal.rkt temporal-ops.rkt ucum.rkt types.rkt analyze.rkt print.rkt parser/parse.rkt
+          raco test support.rkt eval.rkt functions.rkt operators.rkt equality.rkt decimal.rkt temporal-ops.rkt ucum.rkt types.rkt analyze.rkt print.rkt parser/parse.rkt parser/lexer.rkt parser/descent.rkt
           raco fhirpath --tck r5
           raco fhirpath --tck r4
           raco fhirpath --ucum-tck
+      # HL7's own grammar, asked of ANTLR: tests/vendor/fhirpath.g4 given to the ANTLR tool, its lexer
+      # and parser held to this package's tokenizer and parser over the test corpus; and the
+      # tokenizer held to the published token rules. The jar is pinned by its SHA-256.
+      - name: The published grammar, given to ANTLR; the tokenizer against the token rules
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/antlr.jar" https://repo1.maven.org/maven2/org/antlr/antlr4/4.13.2/antlr4-4.13.2-complete.jar
+          echo "eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76  $RUNNER_TEMP/antlr.jar" | sha256sum -c -
+          raco test tests/lexer-test.rkt
+          FHIRPATH_ANTLR="$RUNNER_TEMP/antlr.jar" raco test tests/antlr-test.rkt
       - name: Build the documentation
         run: |
           raco scribble +m --html --dest site --dest-name index.html --redirect-main https://docs.racket-lang.org/ ++style scribblings/manual.css scribblings/fhirpath.scrbl

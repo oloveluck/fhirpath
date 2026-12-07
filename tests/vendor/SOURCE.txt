@@ -2,7 +2,9 @@ tests/vendor — what this package is held to, vendored as published.
 
 fhirpath.g4        FHIRPath 3.0.0's grammar, https://hl7.org/fhirpath/fhirpath.g4, retrieved
                    2026-11-26 (it was N1's, http://hl7.org/fhirpath/N1, until then). parser/grammar.rkt
-                   is its translation to brag.
+                   is its translation to brag. The file is given to ANTLR as it is here by
+                   tests/antlr-test.rkt (which also makes, in a temporary directory, a copy with
+                   this parser's two departures written in; this file is never changed).
 tests-fhir-r4.xml  HL7's FHIRPath suites for FHIR R4 and R5, from the FHIR test cases
 tests-fhir-r5.xml  (github.com/FHIR/fhir-test-cases). FHIRPath 3.0.0's own archive
                    (https://hl7.org/fhirpath/tests.zip, its r4/tests-fhir-r4.xml) is older: 682 tests,

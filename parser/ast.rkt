@@ -90,9 +90,10 @@
            first rest ...)
      (fold-binops (lower first) rest)]
 
-    ;; type test: additive (op typespec)*
+    ;; type test: additive (op typespec tail*)* — after a type test, what follows applies to all
+    ;; that stands before it (`a is T.f()`, `a is T * 2 + 1`: grammar.rkt, typed-tails)
     [(list 'type-expr operand) (lower operand)]
-    [(list 'type-expr operand rest ...) (fold-typeops (lower operand) rest)]
+    [(list 'type-expr operand rest ...) (fold-typed (lower operand) rest)]
 
     ;; unary: (op? postfix)
     [(list 'unary-expr operand) (lower operand)]
@@ -115,7 +116,8 @@
     [(list 'instance-selector name elements ...)
      (fp-new (lower-type-spec name) (map lower-element elements))]
     [(list 'special-var v) (fp-var (string->symbol v))]
-    [(list 'external-constant name) (fp-extern name)]
+    [(list 'external-constant (? string? text)) (fp-extern text)]            ; %'text'
+    [(list 'external-constant name) (fp-extern (symbol->string (id->sym (unwrap-id name))))]
 
     [_ (error 'fhirpath-lower "unexpected node: ~s" datum)]))
 
@@ -125,21 +127,30 @@
     [(list-rest op operand more)
      (fold-binops (fp-binop (op->sym op) acc (lower operand)) more)]))
 
-(define (fold-typeops acc rest)
+;; fold-typed : AST (listof datum) -> AST   what follows a type-expr's first operand, each item
+;; applied to all before it: `is`/`as` and a type; an invocation or an indexer; an operator of
+;; multiplication or addition and its right operand
+(define (fold-typed acc rest)
   (match rest
     ['() acc]
-    [(list-rest op typespec more)
-     (fold-typeops (fp-typeop (op->sym op) acc (lower-type-spec typespec)) more)]))
+    [(list-rest (and op (or "is" "as" 'is 'as)) typespec more)
+     (fold-typed (fp-typeop (op->sym op) acc (lower-type-spec typespec)) more)]
+    [(list-rest (? string? op) operand more)
+     (fold-typed (fp-binop (op->sym op) acc (lower operand)) more)]
+    [(list-rest tail more) (fold-typed (apply-tail acc tail) more)]))
 
+;; apply-tail : AST datum -> AST   a postfix tail (or the first one after a type test) on its target
 (define (apply-tail target tail)
   (match tail
-    [(list 'postfix-tail (list 'invocation inner))
-     (match inner
-       [(list 'member name) (fp-invoke target (id->sym (unwrap-id name)))]
-       [(list 'function-call (list 'sort-call keys ...)) (fp-call target 'sort (map lower-sort-key keys))]
-       [(list 'function-call name args ...) (fp-call target (id->sym (unwrap-id name)) (lower-args args))]
-       [(list 'special-var v) (fp-invoke target (string->symbol v))])]
-    [(list 'postfix-tail (list 'indexer idx)) (fp-index target (lower idx))]))
+    [(list 'postfix-tail (list 'invocation inner)) (apply-step target inner)]
+    [(list (or 'postfix-tail 'typed-first) step) (apply-step target step)]))
+(define (apply-step target step)
+  (match step
+    [(list 'member name) (fp-invoke target (id->sym (unwrap-id name)))]
+    [(list 'function-call (list 'sort-call keys ...)) (fp-call target 'sort (map lower-sort-key keys))]
+    [(list 'function-call name args ...) (fp-call target (id->sym (unwrap-id name)) (lower-args args))]
+    [(list 'special-var v) (fp-invoke target (string->symbol v))]
+    [(list 'indexer idx) (fp-index target (lower idx))]))
 
 ;; a sort() key: the expression, `desc` making it an fp-desc (`asc`, the default, says nothing)
 (define (lower-sort-key k)
@@ -158,10 +169,11 @@
     [(list (list 'arg-list xs ...)) (map lower xs)]
     [_ (map lower rest)]))
 
-;; a grammar `identifier` node is (identifier IDENTIFIER|"as"|"is"|…) ; unwrap to its atom
+;; a grammar `identifier` or `name` node is (identifier IDENTIFIER|"as"|"is"|…), (name …|"sort");
+;; unwrap to its atom
 (define (unwrap-id x)
   (match x
-    [(list 'identifier a) a]
+    [(list (or 'identifier 'name) a) a]
     [_ x]))
 
 (define (lower-type-spec ts)
@@ -186,7 +198,7 @@
 
 (define (unit->string u)
   (cond [(string? u) u]                              ; a UCUM STRING
-        [(symbol? u) (symbol->string u)]             ; a bare calendar keyword (IDENTIFIER)
+        [(symbol? u) (symbol->string u)]             ; a calendar word as a symbol (another grammar's tree)
         [(and (pair? u) (eq? (car u) 'identifier)) (symbol->string (id->sym (cadr u)))]
         [else (format "~a" u)]))
 

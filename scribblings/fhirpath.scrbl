@@ -415,7 +415,7 @@ step where a value disappears. This is @racketmodname[fhirpath/workspace]. The r
 @tt{learn://fhirpath}), and @tt{.claude/skills/fhirpath} is the same workflow for an agent using
 the command line.}]
 
-@section{Limits}
+@section[#:tag "limits"]{Limits}
 
 @itemlist[
 @item{@bold{One expression, one resource.} The command line evaluates a single expression over a
@@ -457,6 +457,18 @@ or @tt{@"{"} that starts nothing is a literal, @tt{(?<name>…)} is a group), an
 @item{@bold{The type operator @fp{as}} keeps the items of the type when there are several
 (@fp{Observation.component.value as Quantity}), as FHIR's own search parameters are written; the
 current specification makes several items an error, and the function @fp{as()} is one here.}
+@item{@bold{Where the parser is not HL7's grammar file.} Two things, on purpose. A calendar word
+(@tt{year} … @tt{milliseconds}) can name an element, a function or a type here, as well as being a
+quantity's unit: @fp{Patient.day} is read (the grammar file keeps those words for units, and wants
+such a name in backticks). And a program may hold several expressions separated by @tt{;} (for
+programs that ask for that; the command line and @racket[parse-fhirpath] take one). One thing is
+refused here that the grammar file reads: a string whose @tt{\uXXXX} names half of a surrogate
+pair by itself (the two halves, one after the other, are the character they name). Everything
+else is read as the parser generated from that file reads it, which decides three things the
+grammar's table of precedence does not say: what follows a type test applies to the test, so
+@fp{value is Quantity.not()} is @fp{(value is Quantity).not()} and @fp{x as Integer + 1} is
+@fp{(x as Integer) + 1}; a dotted name with no bracket after it is the type's name
+(@fp{value is System.Quantity}); and a sign may stand before a signed value (@fp{(- -1)}).}
 @item{@bold{The check before running is cautious.} It stops as soon as it no longer knows the type
 it is looking at (after @fp{resolve()}, a step that can be several types, or a function it does not
 model). So it never refuses a valid expression of that kind, and it does not catch every mistake.}
@@ -532,12 +544,18 @@ core and US Core over US Core's examples (about 17,000 evaluations): they must g
 or the same error every time, and they do.}
 @item{Every expression in the repository's @tt{guide.md} is parsed and its worked examples are
 replayed through the command line, so what it shows is what you get.}
-@item{Expressions are read by a parser written by hand, for speed; it also says what is wrong
-with a text that is no expression. The published grammar (FHIRPath 3.0.0's fhirpath.g4, ported
-to a grammar a parser can be generated from) is not what runs: a test builds that parser and
-requires it to read over forty thousand texts (the suites, the core packages' search parameters
-and constraints, generated expressions, and every short sequence of tokens) to the same result
-as the parser in use, or to refuse each at the same token.}]
+@item{Expressions are cut into tokens and read by a tokenizer and a parser written by hand, for
+speed; they also say what is wrong with a text that is no expression. What they read is held to
+HL7's published grammar. HL7's own grammar file (FHIRPath 3.0.0's fhirpath.g4), unchanged, is
+given to ANTLR, the tool it is written for, and the lexer and parser ANTLR makes of it are run
+beside the ones in use over 156,190 texts (the suites, the core packages' search parameters and
+constraints, generated expressions and broken ones, every short sequence of tokens and of
+characters). They must cut each text into the same tokens, read the same texts, nest each the same
+way, and refuse the others at the same token. They do, but for the two things this parser does on
+purpose (@secref["limits"]), which are counted apart and then checked again against a copy of the
+grammar with those two written in. The same is done with the grammar ported to a second parser
+generator (55,965 texts) and with the token rules as a generated lexer (806,019 texts, every
+string of up to four characters among them).}]
 
 @sh{raco fhirpath --tck r5}, @sh{raco fhirpath --tck r4} and @sh{raco fhirpath --ucum-tck} run the
 suites; each fails if the count drops below what it was. @sh{raco test .} in the repository runs

@@ -591,3 +591,100 @@ mistake, and the `5 is` form, went to brag, whose error was the one reported. No
 - **Measured** (one machine, three runs): 3,390 short texts, 3,271 of them refused: 1,550-1,990 ms
   -> 150-170 ms; a text that is FHIRPath was already read by descent.
 Floors unchanged: R5 1044/1044, R4 932/934, UCUM 573/573; tests 1,563 -> 1,581.
+
+## HL7's grammar given to ANTLR; the tokenizer written by hand (2026-12-07)
+The owner's rule again ("Antlr and brag are means as ways to publish the grammar and should be
+shown as equivalent to the faster parser"), taken one step further: the brag port was equal to
+HL7's own fhirpath.g4 only by reading, and the tokenizer was br-parser-tools' generated lexer.
+- **`tests/antlr-test.rkt`** (where `FHIRPATH_ANTLR` names antlr-4.13.2-complete.jar and java and
+  javac are there; else it says so and checks nothing; the docs workflow fetches the jar from
+  Maven Central, pinned by SHA-256, and runs it): tests/vendor/fhirpath.g4, UNCHANGED (its start
+  rule `entireExpression` already ends in EOF), given to the ANTLR tool with `-Werror` (no error,
+  no warning); `tests/antlr/Check.java` only runs the generated lexer and parser and prints the
+  tokens, the first lex error's character, the first syntax error's token and the tree. In
+  Racket: ANTLR's lexer must cut each text into the tokens the tokenizer makes, or stop at the
+  same character; its parser must read a text exactly when `descend-program` does, its tree
+  turned into this package's AST rule by rule (`antlr->ast`) must BE the AST the parser gives,
+  and a refused text must be refused at the same token. Over 156,190 texts (36 s): the same on
+  148,165 (12,696 read and nested alike — every suite and package expression among them —,
+  66,839 refused at the same token, 68,630 stopped at the same character); 8,025 in three named
+  classes and none under no class: `;` (this parser's program form) 3,216; a calendar word as a
+  name, which the g4's `identifier` does not list (`Patient.day`), 4,806 (1,947 read here, 2,859
+  refused here further on); a `\uXXXX` naming half a surrogate pair, a token of the g4's and no
+  character a Racket string holds, 3. The 8,022 texts of the first two classes are asked again
+  of a copy of the g4 with exactly those two departures written in (`with-departures`, in a
+  temporary directory: `(';' expression)*` before EOF, the two calendar rules added to
+  `identifier`): 2,100 read alike, 5,712 refused at the same token, 210 stopped alike, none left.
+  No suite or package expression uses a calendar word as a name: the departure is kept because
+  it is older than this work and changes nothing published (the owner may drop it).
+- **What ANTLR showed, fixed in descent.rkt and grammar.rkt together** (the departures were
+  this parser's and brag's; no published text depended on one):
+  - after a type test what follows applies to the test: the g4's type test has a TYPE on its
+    right, so an invocation, an indexer, a multiplication or an addition after `a is T` takes the
+    whole test as its left operand (`a is T.exists()`, `a as T[0]`, `a is T * 2 + 1` is
+    `((a is T) * 2) + 1`); a `.name` after a type's name goes on with the name unless a `(`
+    follows it (the g4 reads `a is T.x` two ways and ANTLR takes the longer name). grammar.rkt
+    `typed-tails`/`typed-first`, ast.rkt `fold-typed`. These texts were refused;
+  - a sign's operand may be signed again (`- -a`, `+-1`); it was refused at the second sign;
+  - an external constant is the PARSER's: `%` a mark, then an identifier or a STRING, white
+    space and comments allowed between (`% x`, `%\n\`us-zip\``); `%div`, `%true` are refused (no
+    identifier); a delimited name's escapes are read (`%\`a\nb\`` is `a` newline `b`: it kept
+    the backslash);
+  - `sort` is a name wherever the g4's identifier stands but a function's name (`x is sort`,
+    `sort { … }`, `% sort`): it was a member's name only;
+  - the calendar words are tokens of their own and a quantity's unit is one of them or a STRING
+    (`unit : calendar-word | STRING`); `check-bare-units!` is gone: the parser refuses `5 mg` at
+    `mg` and parse.rkt's `bare-unit` says it as before;
+  - lexical (each as ANTLR's lexer cuts it): a name is ASCII letters, digits and `_` (`café`,
+    `٣` are no tokens — `٣` was read as the literal `false`); white space is space, tab, `\r`,
+    `\n` (`\f` is no token); a `//` comment ends at `\r` too; a string or delimited name that no
+    plain quote ends ends at its last escaped one (the g4's `'(ESC | .)*?'` as ANTLR reads it:
+    `'a\'` is the string `a\`); `\u` without four hexadecimal digits is `u` (`'C:\users'` reads;
+    it was refused); two `\uXXXX` that are a surrogate pair are their one character.
+  print.rkt follows: a type test that is an arithmetic operator's right operand or a sign's
+  operand keeps its parentheses (`1 + (a is T)` printed bare re-read as `(1 + a) is T`), and an
+  external constant's name that is no identifier is printed in backticks (`%a b` was printed).
+- **The tokenizer** (`parser/lexer.rkt`, `tokenize : String -> (listof Token)`) scans the string
+  a character at a time, `substring` once a token; a Token is `parser/token.rkt`'s `tok` (type,
+  value, offset, line, column, span), so reading an expression declares neither brag/support nor
+  br-parser-tools. The old lexer is `parser/lexer-rules.rkt`, the published token rules (made to
+  follow the g4's as above), loaded by tests alone. **`tests/lexer-test.rkt`**: the same tokens
+  (type, value, line, column, position, span; a port's counting — `\r\n` one position, a tab to
+  the next multiple of 8) or the same lex error word for word at the same place, over
+  `tests/corpus.rkt`'s texts — the parser's corpus, 61 written for the tokenizer, EVERY string of
+  up to four characters of a 29-character alphabet (732,540) and 17,401 pieces of tokens run
+  together: 806,019 texts, 0 differ, 25 s. And in a fresh namespace, reading right and wrong
+  texts leaves lexer-rules.rkt, br-parser-tools/lex and brag/support undeclared.
+- **`tests/corpus.rkt`** is the one list of texts the three tests share (descent-test's builders
+  moved there, with two groups added: 9,988 texts of a type test and what follows it, 7,091 of a
+  number and the words that are operators and names). descent-test: 55,965 texts, 0
+  disagreements (it was 41,684).
+- **Every text read differently** (the parser at cb8b8d4 against this one, both through
+  `parse-fhirpath-program`, over the 804,358 distinct corpus texts): 719,745 the same answer;
+  3,417 now read (the forms above: a sign before a sign, what follows a type test, `sort` as a
+  name, `%` and a name apart, a text ended by an escaped quote, a `//` comment ended by `\r`,
+  `\u` without hex); 10,153 now refused (10,120 hold a character that is not ASCII, 26 a form
+  feed, 5 a `//` comment ended by `\r` that now lets a mistake after it be seen, 2 `%div` and
+  `%true`); 1 read otherwise (`%\`a\nb\``); 71,042 refused both ways, 65,620 at another place (an
+  earlier one: mostly a non-ASCII character or a `%` once a lex error at the `%` and now a
+  parse error before it, or a word after a number refused at the word) and 5,422 at the same
+  place in other words ("unexpected `hour`" for "unexpected identifier `hour`"; "the expression
+  ends after `sort`" where the type name could go on). Not one suite or package expression is
+  among the differences.
+- **Measured** (one machine, the parser at cb8b8d4 against this one alternately, compiled
+  first): the 1,038 distinct suite expressions both read, the least of 15, tokenizing 12.3-16.1
+  -> 0.71-0.79 ms and text to AST 19-36 -> 2.3-2.5 ms; the packages' 2,326, 43-47 -> 2.9-3.2 ms
+  and 59-68 -> 5.6-6.3 ms. A new process: loading parse.rkt 103-123 -> 55-76 ms, the first parse
+  of the suites' 1,986 texts 84-109 -> 7-11 ms and of the packages' 55,361 1.8-2.1 s -> 0.20-0.28
+  s. The whole corpus, nine texts in ten wrong: tokenizing 7.4-7.8 -> 3.6-3.7 s, parsing 11.0-12.5
+  -> 6.2-6.5 s (what is left there is making each diagnostic).
+- Planted slips: `_` no letter in the tokenizer fails lexer-test (5 of its 14 checks, 64,632
+  texts differ) and antlr-test (3 of 12, 8,646 texts under no class); a type test's `+` taking a
+  unary operand fails descent-test (2 of 19, 106 disagreements) and antlr-test (3 of 12, 106
+  nested otherwise). Restored.
+Floors: R5 1044/1044, R4 932/934, UCUM 573/573, SearchParameters 26 refused of 1980; tests
+1,581 -> 1,655 (`raco test .` 5 min 16 s). Over the changed lowering and printer, unchanged:
+fml's `--tck` (every floor of its CLAUDE.md), sql-on-fhir 144/144, fhir-validation's IG
+validation (330 clean) and IG FHIRPath (6,082 invariant checks, 2 dom-3 errors; 1,330 search),
+fsh's reference-notes test. Left: a diagnostic costs more than a parse (the corpus's time is
+refusals); the surrogate class stays (a Racket string has no half of a pair).
