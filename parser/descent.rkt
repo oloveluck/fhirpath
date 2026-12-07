@@ -1,24 +1,33 @@
 #lang racket/base
 
-;;; descent.rkt — FHIRPath read by recursive descent, straight to the AST.
+;;; descent.rkt — THE PARSER of FHIRPath: tokens to the AST, by recursive descent, written by hand.
 ;;;
-;;; grammar.rkt (brag, from the published fhirpath.g4) is the specification of what FHIRPath text
-;;; is, and stays so: it reports every syntax error, and tests/descent-test.rkt holds this reader to
-;;; it — the same AST as brag's tree lowered by ast.rkt's `lower`, over the HL7 suites, every
-;;; expression of the core packages, and generated text. What this reader adds is speed: brag's
+;;; The grammar it reads is published by HL7 (fhirpath.g4, vendored under tests/vendor) and here
+;;; as a brag grammar ported from it (grammar.rkt). Neither is what runs: this module is. brag's
 ;;; general parser costs ~1 ms an expression; this one reads the grammar's precedence cascade
-;;; directly, a token at a time.
+;;; directly, a token at a time. The published grammar is held to it (tests/descent-test.rkt): for
+;;; every text of the corpus the parser brag builds from grammar.rkt, lowered by ast.rkt, gives the
+;;; AST this one gives, or refuses at the token this one refuses at.
 ;;;
-;;; It only ever ACCEPTS. On any token it does not expect it answers #f, and parse.rkt hands the
-;;; tokens to brag, whose answer — a tree, or the positioned error — is the one given. So a text
-;;; this reader refuses is still read exactly as the grammar reads it (the few the grammar reads two
-;;; ways, `5 is` or a sort key `5 desc`, a NUMBER with a keyword as its unit, are left to brag on purpose).
+;;; The token refused is the first that no expression could hold where it stands; the end of the
+;;; text counts as one ("the expression ends after …").
+;;;
+;;; A number's unit is a calendar word (an IDENTIFIER token, which parse.rkt holds to the calendar's
+;;; words) or a quoted UCUM unit, as the g4 has it: never one of the words that are operators and
+;;; names (`as` `is` `in` `contains` `asc` `desc`). So `5 is Integer` is a type test, `x.sort(5 desc)`
+;;; sorts by 5 downwards, and `5 is` is refused at its end. (Until 2026-12-07 the brag grammar let
+;;; any name be a unit, which made such texts read two ways; the g4 never did.) No text reads two
+;;; ways, and the parser never goes back: one token ahead chooses, and an instance selector's
+;;; `Type.Name {` is looked for ahead.
 ;;;
 ;;; A Token is a brag token-struct whose type is a symbol: a named token (NUMBER STRING BOOL
 ;;; IDENTIFIER DATE DATETIME TIME EXTERNAL) or the text of an operator/keyword (`and`, `.`, `<=` …),
 ;;; which `kind` gives as a string.
-;;; A Cursor is (cursor tokens i): a vector of the text's tokens (spaces and comments left out) and
-;;; the index of the next one; reading advances it by mutation, local to one parse.
+;;; A Cursor is (cursor tokens i stop): a vector of the text's tokens (spaces and comments left
+;;; out); the index of the next one; and the way out with a refusal. Reading advances it by
+;;; mutation, local to one parse.
+;;; A Refused is (refused at): the index of the token that cannot stand where it does; the number
+;;; of tokens when the text ends where more is needed.
 ;;;
 ;;; The grammar, lowest precedence first (grammar.rkt):
 ;;;   expr        : implies
@@ -40,19 +49,21 @@
 ;;;   instance-selector : identifier ("." identifier)* "{" (":" | identifier ":" expr ("," …)*) "}"
 ;;;   identifier  : IDENTIFIER | "as" | "is" | "in" | "contains" | "asc" | "desc"
 ;;;   literal     : NUMBER unit? | LONG | STRING | BOOL | DATE | DATETIME | TIME | "{" "}"
-;;;   unit        : IDENTIFIER | STRING        (a keyword identifier as a unit is left to brag)
+;;;   unit        : IDENTIFIER | STRING
 
 (require racket/contract
          (only-in brag/support token-struct-type token-struct-val)
          "ast.rkt")
 
 (provide
+ (struct-out refused)
  (contract-out
-  ;; descend-program : (listof Token) -> (listof AST) | #f   the `;`-separated expressions, or #f
-  ;; when the text is anything this reader does not take (brag then reads it)
-  [descend-program (-> list? (or/c #f (listof any/c)))]))
+  ;; descend-program : (listof Token) -> (listof AST) | Refused   the `;`-separated expressions,
+  ;; or which token the text cannot hold
+  [descend-program (-> list? (or/c refused? (listof any/c)))]))
 
-(struct cursor (tokens [i #:mutable]))
+(struct refused (at) #:transparent)
+(struct cursor (tokens [i #:mutable] stop))
 
 ;; ---- the cursor ---------------------------------------------------------------------------------
 ;; kind : Token -> Symbol|String   a token's type: a named token's symbol, an operator's or
@@ -67,31 +78,30 @@
   (and (< j (vector-length (cursor-tokens c))) (vector-ref (cursor-tokens c) j)))
 ;; peek-kind : Cursor [Nat] -> kind|#f
 (define (peek-kind c [ahead 0]) (let ([t (peek c ahead)]) (and t (kind t))))
-;; next! : Cursor -> Token   reads one (the text ending here is not ours to say)
+;; next! : Cursor -> Token   reads one; refuses the end of the text
 (define (next! c)
   (define t (peek c))
-  (unless t (refuse))
+  (unless t (refuse c))
   (set-cursor-i! c (add1 (cursor-i c)))
   t)
 ;; at? : Cursor kinds -> Boolean   the next token is one of these kinds
 (define (at? c kinds) (and (member (peek-kind c) kinds) #t))
 
-;; refused : the escape when the text is not what this reader takes
-(struct refusal ())
-(define (refuse) (raise (refusal)))
+;; refuse : Cursor -> (does not return)   the next token cannot stand here (or the text ends here)
+(define (refuse c) ((cursor-stop c) (refused (cursor-i c))))
 ;; expect! : Cursor kind -> Token   reads a token of this kind, else refuses
-(define (expect! c k) (if (equal? (peek-kind c) k) (next! c) (refuse)))
+(define (expect! c k) (if (equal? (peek-kind c) k) (next! c) (refuse c)))
 
 ;; ---- the program --------------------------------------------------------------------------------
 (define (descend-program tokens)
-  (with-handlers ([refusal? (lambda (_) #f)])
-    (define c (cursor (list->vector tokens) 0))
+  (let/ec stop
+    (define c (cursor (list->vector tokens) 0 stop))
     (define first (expr c))
     (define rest
       (let loop ()
         (cond [(equal? (peek-kind c) ";") (next! c) (let ([e (expr c)]) (cons e (loop)))]
               [else '()])))
-    (if (peek c) (refuse) (cons first rest))))   ; a token left over: not ours to say why
+    (if (peek c) (refuse c) (cons first rest))))   ; a token left over
 
 ;; ---- the precedence cascade ---------------------------------------------------------------------
 ;; binary : Cursor (listof op) (Cursor -> AST) -> AST   operand (op operand)*, folded to the left
@@ -124,9 +134,10 @@
         acc)))
 
 ;; type-spec : identifier ("." identifier)*   -> the dotted name as one symbol (`System.Integer`)
+;; (a `.` after a type's name can only go on with the name: what follows it is an identifier)
 (define (type-spec c)
   (let loop ([parts (list (identifier c))])
-    (if (and (equal? (peek-kind c) ".") (identifier-kind? (peek-kind c 1)))
+    (if (equal? (peek-kind c) ".")
         (begin (next! c) (loop (cons (identifier c) parts)))
         (string->symbol (apply string-append (add-dots (reverse (map symbol->string parts))))))))
 (define (add-dots xs) (if (or (null? xs) (null? (cdr xs))) xs (list* (car xs) "." (add-dots (cdr xs)))))
@@ -163,7 +174,7 @@
 (define (primary c)
   (define k (peek-kind c))
   (cond
-    [(not k) (refuse)]
+    [(not k) (refuse c)]
     [(equal? k "(") (next! c) (begin0 (expr c) (expect! c ")"))]
     [(member k '("$this" "$index" "$total")) (fp-var (string->symbol (kind (next! c))))]
     [(eq? k 'EXTERNAL) (fp-extern (token-struct-val (next! c)))]
@@ -225,14 +236,15 @@
 ;; identifier : Cursor -> Symbol   IDENTIFIER, or a keyword the grammar lets name a member or type
 (define (identifier-kind? k) (or (eq? k 'IDENTIFIER) (and (member k '("as" "is" "in" "contains" "asc" "desc")) #t)))
 (define (identifier c)
+  (unless (identifier-kind? (peek-kind c)) (refuse c))
   (define t (next! c))
   (define v (token-struct-val t))
-  (cond [(eq? (kind t) 'IDENTIFIER) (if (symbol? v) v (string->symbol v))]
-        [(identifier-kind? (kind t)) (string->symbol (kind t))]
-        [else (refuse)]))
+  (if (eq? (kind t) 'IDENTIFIER) (if (symbol? v) v (string->symbol v)) (string->symbol (kind t))))
 
-;; literal : NUMBER unit? | STRING | BOOL | DATE | DATETIME | TIME | "{" "}"
+;; literal : NUMBER unit? | LONG | STRING | BOOL | DATE | DATETIME | TIME | "{" "}"
+(define literal-kinds '(NUMBER LONG STRING BOOL DATE DATETIME TIME))
 (define (literal c)
+  (unless (or (memq (peek-kind c) literal-kinds) (equal? (peek-kind c) "{")) (refuse c))
   (define t (next! c))
   (define v (token-struct-val t))
   (case (kind t)
@@ -241,27 +253,12 @@
      (case (peek-kind c)
        [(IDENTIFIER) (fp-lit (qty-lit n (symbol->string (token-struct-val (next! c)))))]
        [(STRING) (fp-lit (qty-lit n (token-struct-val (next! c))))]
-       [else (if (identifier-kind? (peek-kind c))
-                 ;; `5 is Integer` and `5 is` (a unit named `is`): the grammar reads either; brag decides
-                 (if (unit-keyword-certain? c) (fp-lit n) (refuse))
-                 (fp-lit n))])]
+       [else (fp-lit n)])]
     [(LONG) (fp-lit v)]
     [(STRING) (fp-lit v)]
     [(BOOL) (fp-lit v)]
     [(DATE DATETIME TIME) (fp-lit v)]
-    [("{") (expect! c "}") (fp-lit 'empty)]
-    [else (refuse)]))
-
-;; unit-keyword-certain? : Cursor -> Boolean   after a NUMBER, the next token is a keyword the grammar
-;; also allows as a unit identifier; it is an operator for sure when what follows it could not
-;; follow a quantity: an operand begins there (`5 in x`, `5 is Integer`), so the keyword cannot be
-;; the unit. Otherwise (end, or an operator after it) leave it to brag.
-(define (unit-keyword-certain? c)
-  (define after (peek-kind c 1))
-  (and after
-       (or (identifier-kind? after) (memq after '(NUMBER LONG STRING BOOL DATE DATETIME TIME EXTERNAL))
-           (member after '("(" "{" "$this" "$index" "$total" "+" "-")))
-       #t))
+    [else (expect! c "}") (fp-lit 'empty)]))
 
 (module+ test
   (require rackunit (only-in brag/support token))
@@ -283,13 +280,29 @@
                 (list (fp-typeop 'is (fp-invoke #f 'x) 'System.Decimal)))
   (check-equal? (descend-program (toks (id "Patient") (op ".") (op "contains")))
                 (list (fp-invoke (fp-invoke #f 'Patient) 'contains)))
-  ;; quantities; a keyword after a number is an operator when an operand follows, else brag's
+  ;; quantities: a unit is a quoted text or a word that is no operator
   (check-equal? (descend-program (toks (cons 'NUMBER "4") (cons 'STRING "mg"))) (list (fp-lit (qty-lit 4 "mg"))))
+  (check-equal? (descend-program (toks (cons 'NUMBER "4") (id "days"))) (list (fp-lit (qty-lit 4 "days"))))
+  ;; a word that is an operator and a name is the operator after a number
   (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "in") (id "x")))
                 (list (fp-binop 'in (fp-lit 5) (fp-invoke #f 'x))))
-  (check-false (descend-program (toks (cons 'NUMBER "5") (op "is"))))
-  ;; programs; what is not ours
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "is") (id "Integer")))
+                (list (fp-typeop 'is (fp-lit 5) 'Integer)))
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "is") (op "is")))
+                (list (fp-typeop 'is (fp-lit 5) 'is)))
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "is"))) (refused 2))
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "in") (op "+") (cons 'NUMBER "3")))
+                (list (fp-binop 'in (fp-lit 5) (fp-unop '+ (fp-lit 3)))))
+  (check-equal? (descend-program (toks (id "x") (op ".") (op "sort") (op "(") (cons 'NUMBER "5") (op "desc") (op ")")))
+                (list (fp-call (fp-invoke #f 'x) 'sort (list (fp-desc (fp-lit 5))))))
+  ;; programs
   (check-equal? (length (descend-program (toks (id "a") (op ";") (id "b")))) 2)
-  (check-false (descend-program (toks (id "a") (op ")"))))
-  (check-false (descend-program (toks (id "a") (op "."))))
-  (check-false (descend-program '())))
+  ;; what is no FHIRPath: the first token no expression could hold there, or the end
+  (check-equal? (descend-program (toks (id "a") (op ")"))) (refused 1))
+  (check-equal? (descend-program (toks (id "a") (op "."))) (refused 2))
+  (check-equal? (descend-program (toks (id "a") (op ".") (cons 'NUMBER "1"))) (refused 2))
+  (check-equal? (descend-program (toks (id "x") (op "is") (id "T") (op ".") (op "("))) (refused 4))
+  (check-equal? (descend-program (toks (id "a") (op "(") (id "b") (op ",") (op ")"))) (refused 4))
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "is") (op "is") (op ")"))) (refused 3))
+  (check-equal? (descend-program (toks (cons 'NUMBER "5") (op "desc"))) (refused 1))
+  (check-equal? (descend-program '()) (refused 0)))

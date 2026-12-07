@@ -57,7 +57,10 @@ identifier          : IDENTIFIER | "as" | "is" | "in" | "contains" | "asc" | "de
 
 literal             : quantity | LONG | STRING | BOOL | DATE | DATETIME | TIME | "{" "}"
 quantity            : NUMBER unit?
-unit                : identifier | STRING
+;; the g4's unit is dateTimePrecision | pluralDateTimePrecision | STRING: the calendar words are
+;; IDENTIFIER tokens here (parse.rkt holds an IDENTIFIER after a NUMBER to them), never one of the
+;; words that are operators too — `5 is Integer` is a type test and nothing else
+unit                : IDENTIFIER | STRING
 
 implies-op          : "implies"
 and-op              : "and"

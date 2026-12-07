@@ -532,10 +532,12 @@ core and US Core over US Core's examples (about 17,000 evaluations): they must g
 or the same error every time, and they do.}
 @item{Every expression in the repository's @tt{guide.md} is parsed and its worked examples are
 replayed through the command line, so what it shows is what you get.}
-@item{Expressions are read by a hand-written parser, for speed. The parser generated from the
-published grammar (FHIRPath 3.0.0's fhirpath.g4) is kept as the reference: it reports every syntax error, and a test
-requires both to read thousands of expressions (the suites, the core packages' search parameters
-and constraints, generated ones) to the same result.}]
+@item{Expressions are read by a parser written by hand, for speed; it also says what is wrong
+with a text that is no expression. The published grammar (FHIRPath 3.0.0's fhirpath.g4, ported
+to a grammar a parser can be generated from) is not what runs: a test builds that parser and
+requires it to read over forty thousand texts (the suites, the core packages' search parameters
+and constraints, generated expressions, and every short sequence of tokens) to the same result
+as the parser in use, or to refuse each at the same token.}]
 
 @sh{raco fhirpath --tck r5}, @sh{raco fhirpath --tck r4} and @sh{raco fhirpath --ucum-tck} run the
 suites; each fails if the count drops below what it was. @sh{raco test .} in the repository runs

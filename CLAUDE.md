@@ -210,6 +210,7 @@ of FHIRPath text, and `parser/descent.rkt` (`descend-program`) reads it fast:
   (`unit-keyword-certain?`).
 - **parse.rkt**: `parse-fhirpath-program` = descent, else `brag-program` (the old path, unchanged:
   `check-bare-units!` runs on both); `parse-fhirpath-program/brag` is brag alone, provided for tests.
+  (Since 2026-12-07 descent is the only parser at run time: the last section of this file.)
 - **tests/descent-test.rkt** holds the two to the same Outcome — the same AST, or the same error
   word for word at the same place — over the HL7 suites (1,042 texts), every SearchParameter and
   constraint expression of the R4 and R5 cores, US Core, IPS, mCODE and CRMI (2,327), 3,000
@@ -550,3 +551,43 @@ workload, and the consumers' remaining costs were mostly not FHIRPath's.
   and a tenth its own table of externals (fml's CLAUDE.md); (2) time by CPU on this machine, and
   alternate the arms; a single pair of wall-clock runs showed the skip as a LOSS.
 
+
+## The parser that runs is written by hand; the brag grammar publishes what it reads (2026-12-07)
+The owner, of sql-on-fhir and then of every language: "I want the actual parse to be based on the
+hand written one for performance. Antlr and brag are means as ways to publish the grammar and
+should be shown as equivalent to the faster parser". descent.rkt only ACCEPTED: a text with a
+mistake, and the `5 is` form, went to brag, whose error was the one reported. Now:
+- **descent.rkt is the parser** (`descend-program : tokens -> (listof AST) | Refused`): on a token
+  no expression could hold where it stands it answers `(refused at)` — the token's index, the
+  number of tokens when the text ends too soon — and parse.rkt's `refusal` makes the diagnostic
+  from that token with the foundation's `refusal-diagnostic` (the words `exn->diagnostic` made of
+  brag's error). It never goes back: one token ahead chooses, and an instance selector's
+  `Type.Name {` is looked for ahead. parse.rkt requires no grammar; its `grammar` submodule
+  (`brag-program`, `brag-refused-at`, `real-tokens-of`), for the test, is the only place that
+  does. `parse-fhirpath-program/brag` is gone.
+- **A number's unit is never a word that is an operator** (grammar.rkt: `unit : IDENTIFIER |
+  STRING`; it was `identifier | STRING`). The g4's unit is the calendar words or a string; the port
+  let ANY name be a unit, keywords too, so `5 is …`, `5 in …`, `x.sort(5 desc)` read two ways, and
+  brag's choice between them followed no rule of the grammar (it is whichever of its parallel
+  attempts finishes first: in `x.sort(5 is in desc)` it took the type test, in `5 in + 3` the
+  unit). BEHAVIOUR, the only texts read differently: `5 is` and `5 desc` alone are refused (they
+  were quantities in a unit named `is`, `desc`), `x.sort(5 desc)` sorts by 5 downwards (it sorted
+  by the quantity `5 'desc'`), `5 in + 3` is `5 in (+3)`. No published expression holds one (the
+  suites and the 2,326 package expressions are read as they were).
+- **Messages**: where the text ends too soon is now exact — brag names the last token both when
+  it cannot stand and when more is needed, and the old probe (a copy of the last token appended)
+  guessed: `x is`, `a |`, `( ( a )` were "unexpected …" and are "the expression ends after …". A
+  literal that is no text is quoted as written (`unexpected long `7L``; it was the Racket struct),
+  `|` without a backslash.
+- **Held** (`tests/descent-test.rkt`): the parser brag builds from grammar.rkt gives the same AST
+  or refuses at the same token (`brag-refused-at`: more is needed exactly when SOME token put
+  after the last moves brag's error past it or makes a sentence) over 41,684 texts: the HL7
+  suites (1,042), the packages' expressions (2,326), 3,000 generated expressions and each with one
+  token changed, 3,000 token soups, 7,078 texts of a number and the words that are operators and
+  names, every sequence of one or two tokens of the 49 kinds, every sequence of three of 28. And
+  in a fresh namespace, reading right and wrong texts leaves grammar.rkt undeclared. Two slips
+  planted in descent.rkt (`mod`'s operands swapped; a call with no arguments refused) fail it in
+  five groups. The test takes 2.5 minutes (brag is asked up to fifty times of a refused text).
+- **Measured** (one machine, three runs): 3,390 short texts, 3,271 of them refused: 1,550-1,990 ms
+  -> 150-170 ms; a text that is FHIRPath was already read by descent.
+Floors unchanged: R5 1044/1044, R4 932/934, UCUM 573/573; tests 1,563 -> 1,581.

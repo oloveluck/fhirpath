@@ -1,63 +1,71 @@
 #lang racket/base
 
-;;; descent-test.rkt — the recursive-descent reader held to the published grammar.
+;;; descent-test.rkt — the parser in use (parser/descent.rkt, written by hand) reads exactly the
+;;; published grammar (parser/grammar.rkt, brag's port of HL7's fhirpath.g4).
 ;;;
-;;; parse.rkt reads FHIRPath with descent.rkt and hands to brag (grammar.rkt, from fhirpath.g4)
-;;; only what descent does not take. This test keeps brag as the reference: for every text, the
-;;; production reading (`parse-fhirpath-program`) and brag's alone (`parse-fhirpath-program/brag`)
-;;; must give the same AST, or the same error, word for word and at the same place. Texts:
+;;; For every text both are given the same tokens and must give one answer: the same AST (brag's
+;;; tree lowered by ast.rkt's `lower`), or a refusal at the same token (the end of the text counted
+;;; as one). Texts:
 ;;;   - every expression of HL7's suites (R4 and R5), valid and invalid;
 ;;;   - every FHIRPath expression of the core packages and the guides in fhir-spec: each
 ;;;     SearchParameter's `expression` and each StructureDefinition constraint's;
 ;;;   - generated: expressions grown from the grammar's productions (every operator, literal and
-;;;     postfix form, keywords as names, nesting), and token soups that are mostly not FHIRPath —
-;;;     where a reader that accepts too much would show.
-;;; It also counts how much descent read itself (the rest went to brag): a reader that refused
-;;; everything would pass the agreement and buy nothing, so its share has a floor.
+;;;     postfix form, keywords as names, nesting), each of those with one token removed, doubled,
+;;;     swapped or replaced, and token soups that are mostly not FHIRPath;
+;;;   - a number and the words that are operators and names (`5 is in desc`): every arrangement of
+;;;     up to four such tokens, bare and as a sort key, and longer ones at random;
+;;;   - EVERY sequence of one or two tokens, one token of each kind, and every sequence of three
+;;;     over one token of each kind the grammar tells apart (one operator of a level).
+;;; And reading a text, right or wrong, loads no brag grammar.
 
-(require rackunit racket/list racket/file racket/string json
+(require rackunit racket/list racket/file racket/string racket/runtime-path json
          (only-in fhir/package read-package)
          (only-in fhir/spec-package spec-package-path)
-         (only-in fhir/diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic diagnostic->string)
-         (only-in brag/support token-struct? token-struct-skip? srcloc-token? srcloc-token-token)
-         (only-in "../parser/parse.rkt" parse-fhirpath-program parse-fhirpath-program/brag)
-         (only-in "../parser/lexer.rkt" tokenize)
-         (only-in "../parser/descent.rkt" descend-program))
+         (only-in brag/support token-struct-val)
+         (only-in "../parser/descent.rkt" descend-program refused? refused-at)
+         (submod "../parser/parse.rkt" grammar))
 
 ;; ---- one text, both ways ------------------------------------------------------------------------
-;; An Outcome is (list 'ok (listof AST)) | (list 'error String)
-(define (outcome read str)
-  (with-handlers ([exn:fail:diagnostic? (lambda (e) (list 'error (diagnostic->string (exn:fail:diagnostic-diagnostic e))))]
-                  [exn:fail? (lambda (e) (list 'error (exn-message e)))])
-    (list 'ok (read str))))
+;; one token of each kind the lexer makes, for asking brag whether a text ran out
+(define kinds
+  '("x" "5" "7L" "'s'" "true" "@2014" "@2014-01-25T14:30:00Z" "@T12:00" "%x" "." "(" ")" "[" "]" "{" "}" "," ";" ":"
+    "+" "-" "*" "/" "&" "|" "=" "!=" "~" "!~" "<=" ">=" "<" ">" "and" "or" "xor" "implies" "in" "contains" "is" "as"
+    "div" "mod" "asc" "desc" "sort" "$this" "$index" "$total"))
+(define kind-tokens (map (lambda (k) (car (real-tokens-of k))) kinds))
 
-;; descended? : String -> Boolean   descent read the text itself
-(define (descended? str)
-  (with-handlers ([exn:fail? (lambda (_) #f)])
-    (define next (tokenize (open-input-string str)))
-    (define toks (let loop () (define t (next)) (if (void? t) '()
-                                                     (let ([k (if (srcloc-token? t) (srcloc-token-token t) t)])
-                                                       (if (and (token-struct? k) (not (token-struct-skip? k))) (cons k (loop)) (loop))))))
-    (and (descend-program toks) #t)))
+;; An Outcome is (list 'ok (listof AST)) | (list 'refused index) | 'no-tokens (the text holds
+;; something that is no token, or nothing: neither parser is asked)
+(define (tokens-of str) (with-handlers ([exn:fail? (lambda (_) #f)]) (real-tokens-of str)))
+;; ours : (listof Token) -> Outcome   the parser in use
+(define (ours toks)
+  (define answer (descend-program toks))
+  (if (refused? answer) (list 'refused (refused-at answer)) (list 'ok answer)))
+;; published : (listof Token) -> Outcome   the parser brag builds from the published grammar
+(define (published toks)
+  (define at (brag-refused-at toks kind-tokens))
+  (if at (list 'refused at) (list 'ok (brag-program toks))))
 
-;; A Tally is (tally texts brag-ok descended disagreements)
-(struct tally (texts brag-ok descended disagreements) #:transparent)
+;; A Tally is (tally texts read disagreements)
+(struct tally (texts read disagreements) #:transparent)
 ;; compare : (listof String) -> Tally
 (define (compare texts)
-  (for/fold ([t (tally 0 0 0 '())]) ([s (in-list (remove-duplicates texts))])
-    (define production (outcome parse-fhirpath-program s))
-    (define reference (outcome parse-fhirpath-program/brag s))
-    (tally (add1 (tally-texts t))
-           (+ (tally-brag-ok t) (if (eq? (car reference) 'ok) 1 0))
-           (+ (tally-descended t) (if (descended? s) 1 0))
-           (if (equal? production reference) (tally-disagreements t)
-               (cons (list s production reference) (tally-disagreements t))))))
+  (for/fold ([t (tally 0 0 '())]) ([s (in-list (remove-duplicates texts))])
+    (define toks (tokens-of s))
+    (cond
+      [(or (not toks) (null? toks)) t]
+      [else
+       (define production (ours toks))
+       (define reference (published toks))
+       (tally (add1 (tally-texts t))
+              (+ (tally-read t) (if (eq? (car production) 'ok) 1 0))
+              (if (equal? production reference) (tally-disagreements t)
+                  (cons (list s production reference) (tally-disagreements t))))])))
 
 (define (report label t)
-  (printf "  ~a: ~a texts, ~a read by the grammar, ~a by descent itself, ~a disagreements\n"
-          label (tally-texts t) (tally-brag-ok t) (tally-descended t) (length (tally-disagreements t)))
+  (printf "  ~a: ~a texts, ~a read, ~a refused, ~a disagreements with the published grammar\n"
+          label (tally-texts t) (tally-read t) (- (tally-texts t) (tally-read t)) (length (tally-disagreements t)))
   (for ([d (in-list (take (tally-disagreements t) (min 5 (length (tally-disagreements t)))))])
-    (printf "    ~s\n      production ~s\n      grammar    ~s\n" (car d) (cadr d) (caddr d)))
+    (printf "    ~s\n      the parser  ~s\n      the grammar ~s\n" (car d) (cadr d) (caddr d)))
   (check-equal? (tally-disagreements t) '() label))
 
 ;; ---- the HL7 suites -----------------------------------------------------------------------------
@@ -72,9 +80,7 @@
     (unescape-xml m)))
 (define suites (compare suite-texts))
 (report "HL7 suites" suites)
-;; every suite expression the grammar reads, descent reads too (it gives up only on the forms the
-;; grammar itself reads two ways, `5 is`, none of which the suites hold)
-(check-equal? (tally-descended suites) (tally-brag-ok suites) "descent reads every suite expression the grammar reads")
+(check-true (> (tally-read suites) 1000))
 
 ;; ---- the packages ---------------------------------------------------------------------------------
 ;; package-expressions : path -> (listof String)   SearchParameter and constraint expressions
@@ -99,7 +105,7 @@
    (define packages (compare package-texts))
    (report "packages" packages)
    (check-true (> (tally-texts packages) 2000))
-   (check-equal? (tally-descended packages) (tally-brag-ok packages) "descent reads every package expression the grammar reads")])
+   (check-equal? (tally-read packages) (tally-texts packages) "every published expression is read")])
 
 ;; ---- generated -------------------------------------------------------------------------------------
 ;; grown from the grammar: a pseudo-random generator with a fixed seed, so a failure repeats
@@ -141,17 +147,70 @@
 (define pieces (append binary-ops names '("." "(" ")" "[" "]" "," ";" "{" "}" ":" "1" "7L" "'s'" "@2014" "%x" "$this" "5" "days" "'mg'" "is" "as")))
 (define (gen-soup) (string-join (for/list ([_ (in-range (add1 (random 7 rng)))]) (pick pieces)) " "))
 
-(define generated (compare (for/list ([_ (in-range 3000)]) (gen-expr 4))))
+(define generated-texts (for/list ([_ (in-range 3000)]) (gen-expr 4)))
+(define generated (compare generated-texts))
 (report "generated expressions" generated)
-(check-true (> (tally-brag-ok generated) 1000) "the generator writes mostly FHIRPath")
-(define soup-texts (for/list ([_ (in-range 3000)]) (gen-soup)))
-(define soups (compare soup-texts))
+(check-true (> (tally-read generated) 1000) "the generator writes mostly FHIRPath")
+
+;; each generated expression with one token removed, doubled, swapped with the next or replaced
+(define (mutant text)
+  (define tokens (string-split text))
+  (cond
+    [(null? tokens) text]
+    [else
+     (define i (random (length tokens) rng))
+     (define-values (before from) (split-at tokens i))
+     (string-join
+      (case (random 4 rng)
+        [(0) (append before (cdr from))]
+        [(1) (append before (list (car from)) from)]
+        [(2) (if (pair? (cdr from)) (append before (list (cadr from) (car from)) (cddr from)) (append before (cdr from)))]
+        [else (append before (list (pick kinds)) (cdr from))])
+      " ")]))
+(define mutants (compare (map mutant generated-texts)))
+(report "generated expressions, one token changed" mutants)
+(check-true (> (- (tally-texts mutants) (tally-read mutants)) 500) "most changed expressions are refused")
+
+(define soups (compare (for/list ([_ (in-range 3000)]) (gen-soup))))
 (report "token soups" soups)
-;; what the grammar reads and descent leaves to it: only a number with a keyword where its unit may
-;; stand (`5 is`, `1 in`), the one form the grammar reads two ways
-(check-equal? (for/list ([s (in-list (remove-duplicates soup-texts))]
-                         #:when (and (eq? (car (outcome parse-fhirpath-program/brag s)) 'ok) (not (descended? s)))
-                         #:unless (regexp-match? #px"(^|\\s)[0-9]+ (is|as|in|contains|asc|desc)(\\s|$)" s))
-                s)
-              '()
-              "descent leaves to brag only a number followed by a keyword")
+
+;; ---- a number, and the words that are operators and names ------------------------------------------
+;; (the brag grammar once let any name be a number's unit, and these texts read two ways)
+(define word-pieces '("5" "is" "in" "desc" "+" "x" "."))
+(define (arrangements pieces n)
+  (if (zero? n) '(()) (for*/list ([rest (in-list (arrangements pieces (sub1 n)))] [p (in-list pieces)]) (cons p rest))))
+(define word-texts
+  (append*
+   (for*/list ([n (in-range 1 5)] [a (in-list (arrangements word-pieces n))])
+     (define text (string-join a " "))
+     (list text (string-append "x.sort(" text ")")))))
+(define more-word-pieces '("5" "is" "as" "in" "contains" "asc" "desc" "+" "-" "x" "." "," "(" ")" "5" "is" "in"))
+(define long-word-texts
+  (for/list ([_ (in-range 1500)])
+    (define text (string-join (for/list ([_ (in-range (+ 4 (random 9 rng)))]) (pick more-word-pieces)) " "))
+    (if (chance 50) (string-append "x.sort(" text ")") text)))
+(define words (compare (append word-texts long-word-texts)))
+(report "a number and the words that are operators and names" words)
+(check-true (> (tally-read words) 400) "many of them are FHIRPath")
+
+;; ---- every short sequence ----------------------------------------------------------------------------
+(define (sequences pieces n) (map (lambda (a) (string-join a " ")) (arrangements pieces n)))
+(define short (compare (append (sequences kinds 1) (sequences kinds 2))))
+(report (format "every sequence of one or two tokens of ~a kinds" (length kinds)) short)
+(check-equal? (tally-texts short) (+ (length kinds) (expt (length kinds) 2)))
+;; one token of each kind the grammar tells apart
+(define told-apart
+  '("x" "5" "7L" "'s'" "true" "@2014" "%x" "." "(" ")" "[" "]" "{" "}" "," ";" ":"
+    "+" "*" "|" "=" "<" "and" "in" "is" "desc" "sort" "$this"))
+(define threes (compare (sequences told-apart 3)))
+(report (format "every sequence of three tokens of ~a kinds" (length told-apart)) threes)
+(check-equal? (tally-texts threes) (expt (length told-apart) 3))
+
+;; ---- nothing loads the published grammar to read a text ----------------------------------------------
+(define-runtime-path parse-module "../parser/parse.rkt")
+(define-runtime-path grammar-module "../parser/grammar.rkt")
+(parameterize ([current-namespace (make-base-empty-namespace)])
+  (define parse (dynamic-require parse-module 'parse-fhirpath-program))
+  (for ([text (in-list '("Patient.name.given" "5 is" "a.where(" "a ) b" "x.sort(5 desc)"))])
+    (with-handlers ([exn:fail? void]) (parse text)))
+  (check-false (module-declared? grammar-module #f) "reading a text, right or wrong, loads no brag grammar"))
