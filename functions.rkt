@@ -60,7 +60,7 @@
 ;; The IR (ir/*.rkt) reads the catalogue and the pieces its back ends share with the evaluators:
 (module+ unchecked
   (provide (struct-out fn) function-entry function-names call-problem
-           as-sys proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs
+           as-sys str1 proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs
            of-type-core is-core as-core))
 
 ;; ---- dispatch -------------------------------------------------------------------------------
