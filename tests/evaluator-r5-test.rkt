@@ -13,3 +13,4 @@
 (compare-evaluators "HL7 R5 suite, strict" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'strict)))
 (compare-evaluators "HL7 R5 suite, lenient" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'lenient)))
 (check-step-types "HL7 R5 suite" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) #f)))
+(check-effects "HL7 R5 suite" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) #f)))

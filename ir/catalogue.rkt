@@ -156,12 +156,26 @@
         [(eq? name 'defineVariable) '(name-taken kind)]
         [else '(several kind)]))
 
+;; at-most-one-result : functions whose answer holds at most one item (a Boolean, a number, a text,
+;; one of the subject's items): what fhir/ir/effects reads to settle a test's several-items cause
+;; (`X.where(p).exists()` is a test of one Boolean). Added for the optimizer (2026-12-10); held by
+;; tests/traits-test.rkt's cardinality property (a result said 'opt holds at most one item)
+(define at-most-one-result
+  '(exists empty count isDistinct allTrue anyTrue allFalse anyFalse hasValue subsetOf supersetOf not
+    first last single
+    toString toInteger toDecimal toBoolean toQuantity toLong toDate toDateTime toTime
+    convertsToBoolean convertsToDate convertsToDateTime convertsToDecimal convertsToInteger convertsToLong
+    convertsToQuantity convertsToString convertsToTime
+    length upper lower trim startsWith endsWith contains indexOf lastIndexOf matches matchesFull substring
+    replace replaceMatches abs ceiling floor truncate round sqrt exp ln log power
+    sum min max avg lowBoundary highBoundary precision today now timeOfDay))
+
 ;; function-traits : Symbol Fn -> Traits
 (define (function-traits name f)
   (traits (if (memq name propagates-subject) (propagation 'empty '(0)) 'none)
           (cardinality (cons (card (if (memq name one-subject) 'one 'many) (if (memq name one-subject) 'raise 'none))
                              (argument-cards name (fn-max f)))
-                       (card 'many 'none))
+                       (card (if (memq name at-most-one-result) 'opt 'many) 'none))
           (cause-texts (raise-causes name))
           (and (memq name order-sensitive) #t)
           (monoid-of name)))
@@ -201,7 +215,12 @@
 ;; are collections), union joins them, in and contains test one item against a collection; & reads
 ;; the first item of an operand of several (a departure: the specification asks for an error), so it
 ;; claims nothing of its operands and is order-sensitive; so is union (of equal items it keeps the
-;; first: `0 | 0.0` is [0]), and = and != (they compare two collections item by item, in order)
+;; first: `0 | 0.0` is [0]), and = and != (they compare two collections item by item, in order).
+;; Narrowed for the optimizer (2026-12-10), each held by tests/traits-test.rkt: = and != raise for
+;; nothing (they compare whole collections, equality.rkt raises nowhere); and, or, xor and implies
+;; raise only for an operand of several items (a non-Boolean singleton is truthy: no kind is
+;; refused), and the second operand of and/or is one where it is read (card 'one 'none: no claim of
+;; raising, since the first may decide without reading it)
 (define (operator-traits op)
   (define positions
     (case op
@@ -213,11 +232,13 @@
           (case op
             [(= != ~ !~ &) (cardinality (list many many) (card 'opt 'none))]
             [(union) (cardinality (list many many) (card 'many 'none))]
-            [(and or) (cardinality (list one many) (card 'opt 'none))]   ; the second is not read when the first decides
+            [(and or) (cardinality (list one (card 'one 'none)) (card 'opt 'none))]   ; the second is not read when the first decides
             [(in) (cardinality (list one many) (card 'opt 'none))]
             [(contains) (cardinality (list many one) (card 'opt 'none))]
             [else (cardinality (list one one) (card 'opt 'none))])
-          (if (memq op '(union ~ !~)) '() (cause-texts '(several kind)))
+          (cond [(memq op '(union ~ !~ = !=)) '()]
+                [(memq op '(and or xor implies)) (cause-texts '(several))]
+                [else (cause-texts '(several kind))])
           (and (memq op '(& union = !=)) #t)
           (case op [(and) (monoid 'fp.op.and #t #f #t)] [(or) (monoid 'fp.op.or #f #t #t)] [else #f])))
 

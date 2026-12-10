@@ -847,3 +847,78 @@ is CHECKED now. No optimization was written.
   that verifies with the dialect, the back end and the step check; a step's type as the type of
   every item that reaches it; error messages AND kinds as the walker's. Left: positions; the
   traits test samples the material, it proves nothing for values it never draws.
+
+## Optimization passes over the IR (2026-12-10; the fhir repository's `docs/core-ir.md`, phase 2)
+The owner: "Once this is done I want to do an optimization pass with the pl research ideas." Four
+passes over the Core IR, each `core -> core`, run by `ir.rkt`'s `lowered` after the lowering, each
+output re-addressed and VERIFIED (`run-passes` refuses a program a pass made that does not verify).
+Each relies only on what the correctness pass made checkable, and each was measured before and after.
+- **Effect inference** (`fhir/ir/effects`, the foundation; FHIRPath's facts in `ir/effects.rkt`;
+  Lucassen & Gifford 1988): per expression, the union of the catalogue's effects (clock data
+  terminology trace binds), whether it may raise, and how many items it holds ('none 'one 'opt
+  'many). `may-raise` is REFINED: a cause is settled when the operands show it cannot occur — the
+  several-items cause when every operand at a 'one/'opt position holds at most one item, a type
+  test's no-type cause when its specifier names a known type. A typed program's root focus holds
+  one item (`lowered` is asked for a type only for one resource of it). Data on the side, by node
+  identity; no behaviour of its own.
+- **The catalogue's claims were narrowed to make that possible, each held by tests/traits-test.rkt**:
+  `=` and `!=` raise for nothing; `and` `or` `xor` `implies` only for several items, `and`/`or`'s
+  second operand is (card 'one 'none); 67 functions answer at most one item (`at-most-one-result`:
+  exists empty count not …). The traits test's several-items cause now holds only at a 'one/'opt
+  position (it held of an operand anywhere): 0 violations at 600 samples; two planted claims fail it.
+- **`ir/types.rkt`**: the type of each node's items, read from the IR by the lowering's own rules
+  (the plan's "type annotation"). `check-step-types` now guards EVERY node it types, not only steps:
+  it found the lowering claiming FHIR `Quantity` for `x as Quantity`, whose items may be System
+  quantities (an unqualified `Quantity` names both); `specifier-type` (lower.rkt) no longer types a
+  specifier that is also a System name.
+- **types** (`ir/typetest.rkt`): a path's head naming the focus's resource type or an ancestor
+  resource type is the focus (`Observation.code` over an Observation); `ofType(T)`/`as T` that hold
+  of every item of the subject's type are the subject, those that hold of none are `{}` (subject
+  pure and reading nothing); `as(T)` likewise when the subject holds at most one item; `is` true or
+  false when it holds exactly one. Over complex types only, by types.rkt's own ancestry.
+- **fold** (`ir/fold.rkt`): a CLOSED node (no variable, no external) with no effect is computed when
+  the program is made, by ir-tree, and replaced by the literal of its value — unless computing it
+  raises (it raises when it runs, in its place) or its value is no literal that reads back as itself.
+  Boolean rewrites: `false and B`, `true or B`; `A and false`, `A or true` when A is pure, holds at
+  most one item and reads nothing; an if with a closed test.
+- **scopes** (`ir/fold.rkt`): `(let () x)` — every eager argument and union operand — removed when x
+  binds nothing (no `binds` effect): each scope cost a fresh variable table per evaluation.
+- **fuse** (`ir/fuse.rkt`; Wadler's deforestation and the short cut, an ordered collection's fold
+  stopped at its absorbing element): `X.where(p).exists()` -> `X.exists(p)`, `.empty()` ->
+  `X.exists(p).not()` (exact: every item still tested); then, when the body is pure (in the body's
+  context), `exists` -> the new kind `any` (stops at the first true) and `where(p).first()` /
+  `where(p)[0]` -> the new kind `find`. `any` and `find` are fhir/ir/ast each kinds (IR version 3),
+  in both back ends; a lowering never writes them.
+- **Not built, measured**: hoisting loop invariants — in every benchmark program the loop-invariant
+  parts read an external (`%resource`), which may raise, so the error rule forbids computing them
+  before a loop that may run zero times (0 pure candidates in 1,596 programs); it would take a
+  binding evaluated at its first use. The Need analysis as an IR pass (needs.rkt stays the AST's).
+- **READS, a lesson**: evaluating a navigation reads a lazy node's fields, and the node records what
+  its read left out, which sql-on-fhir's "unread" notes report. A rule that skips a subexpression
+  skips it only when it reads nothing (`reads-nothing?`: a variable, an external, a closed node):
+  sql-on-fhir's guide test lost the note it quotes when `ofType` of none skipped `medication`.
+  `fuse`'s early exit is the one place a program reads LESS (later items are not tested, so not
+  read): the answers are the same; a consumer's notes on unread values may name fewer. Said here so
+  the owner decides before an IR evaluator is a consumer's default.
+- `FHIRPATH_IR_PASSES=all|none|types,fold,…` (default all: it applies to the IR evaluators only),
+  `current-ir-passes` (`ir/optimize.rkt`, the pipeline as data: types fold scopes fuse).
+- **Held**: the evaluator harness's 7 new arms (every pass on ir-tree and ir-closure, typed and
+  erased, and each pass alone on ir-closure): 20 arms, 0 differ over the R4 and R5 material; every
+  optimized program verified; `check-step-types` and the new `check-effects` (every node the
+  inference says something of run inside a guard that records a raise it said could not happen or
+  a card it said was not so) over the unoptimized and the optimized programs: 0; check-needs also by
+  the optimized program. tests/optimize-test.rkt: each rewrite rule EXHAUSTIVELY (Alive-style, no
+  solver) over {} [true] [false] ['a'] [true,false] and an error per leaf, and loops of up to three
+  items each test one of them (259 assignments): 0 differ, the rule fires on pure leaves and not on
+  raising ones, and without its guard 2 of 6 (Boolean) or 28 of 259 (loops) differ; the laws over
+  1,519 published programs: each pass idempotent, the pipeline deterministic, fasl round trip.
+  Generated: 120,000 expressions over three seeds, 17 arms: 0 differ, 0 unverified, 0 step-type or
+  effect claims broken. Mutation (`tests/mutation.rkt --phase2`, 28 mutants): 26 killed, 2 shown
+  equivalent. Gates with the passes off and on: HL7's R5 1044/1044, R4 932/934, UCUM 573/573 under
+  compiled, ir-tree and ir-closure; sql-on-fhir (1,814, 144/144), fml (579) and the validator's
+  validate-test (204) under ir-closure with every pass; `raco test -p fhirpath` 3,294;
+  `raco test fhir/ir` 189.
+- **Measured** (EXPERIMENTS.md has the table): with every pass ir-closure is level with today's
+  closure compiler on search and constraints and faster elsewhere (the suite −39%, multi-base search
+  expressions −77%, a where/first or exists over a 920-entry Bundle 2x and 14x). Proposed, not done:
+  ir-closure with the passes as the default evaluator — after the owner weighs fuse's fewer reads.

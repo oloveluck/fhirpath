@@ -11,21 +11,24 @@
 ;;; FHIRPATH_EVALUATOR=ir-tree|ir-closure routes eval.rkt's entries (fp-eval, eval-fhirpath,
 ;;; fhirpath-procedure) through here; the default is still eval.rkt's own closure compiler.
 ;;;
-;;; A lowered program is kept per AST (by identity) and focus type, and a back end's direct entry
-;;; per program, both for as long as the type registry is what it was: a step's resolution and a
-;;; `|` operand's rewriting rest on it.
+;;; A lowered program is kept per AST (by identity), focus type and the optimization passes in force
+;;; (ir/optimize.rkt: FHIRPATH_IR_PASSES, `current-ir-passes`), and a back end's direct entry per
+;;; program, both for as long as the type registry is what it was: a step's resolution and a `|`
+;;; operand's rewriting rest on it. The passes run after the lowering, each output verified.
+;;; A program lowered for a type is asked for only for an input that is ONE resource of that type
+;;; (eval.rkt's entries; the passes rely on it: the root focus holds one item).
 
 (require racket/contract racket/match
          fhir/ir/ast fhir/ir/backend
          (only-in fhir/ir/check verify problem-where problem-message)
          (only-in fhir/ir/schema-check fhir-step-problem)
          (only-in fhir/model/registry type-registry-generation)
-         "ir/catalogue.rkt" "ir/lower.rkt"
+         "ir/catalogue.rkt" "ir/lower.rkt" (only-in "ir/optimize.rkt" optimize current-ir-passes)
          (only-in "ir/tree.rkt" tree-eval tree-supports?)
          (only-in "ir/closure.rkt" closure-compile closure-supports?))
 
 (provide (contract-out
-          [lowered       (-> any/c (or/c symbol? #f) expr-program?)]
+          [lowered       (->* (any/c (or/c symbol? #f)) ((listof symbol?)) expr-program?)]
           [ir-direct     (-> (or/c 'ir-tree 'ir-closure) any/c (or/c symbol? #f) procedure?)]
           [program-direct (-> (or/c 'ir-tree 'ir-closure) expr-program? procedure?)]
           [ir-evaluator? (-> any/c boolean?)]))
@@ -35,7 +38,7 @@
 
 ;; ---- the caches -------------------------------------------------------------------------------
 (define generation -1)
-(define lowerings (make-ephemeron-hasheq))   ; ast -> (hasheq type -> Program)
+(define lowerings (make-ephemeron-hasheq))   ; ast -> (hash (cons type pass-names) -> Program)
 (define directs (make-ephemeron-hasheq))     ; Program -> (hasheq backend -> Direct)
 (define (fresh!)
   (define now (type-registry-generation))
@@ -43,21 +46,30 @@
     (hash-clear! lowerings) (hash-clear! directs)
     (set! generation now)))
 
-;; lowered : ast Symbol|#f -> Program   the expression lowered for a focus of this type, once, and
-;; verified: a program that does not verify (fhir/ir/check with FHIRPath's dialect, every var
-;; addressed, every step held to the type it names: fhir/ir/schema-check) is refused before it
-;; runs — that is a fault of the lowering, never of the expression (`exn:fail`, naming the problems)
-(define (lowered ast type)
+;; lowered : ast Symbol|#f [(listof Symbol)] -> Program   the expression lowered for a focus of this
+;; type, through the passes named, once, and verified: a program that does not verify (fhir/ir/check
+;; with FHIRPath's dialect, every var addressed, every step held to the type it names:
+;; fhir/ir/schema-check) is refused before it runs — that is a fault of the lowering or of a pass,
+;; never of the expression (`exn:fail`, naming the problems)
+(define (lowered ast type [passes (current-ir-passes)])
   (fresh!)
-  (define known (hash-ref lowerings ast #hasheq()))
-  (or (hash-ref known type #f)
-      (let ([p (lower-program ast type)])
-        (define problems (verify p #:addressed? #t #:dialect fhirpath-dialect #:step-check fhir-step-problem))
-        (unless (null? problems)
-          (error 'fhirpath "the Core IR lowering of ~s (focus ~a) made a program that does not verify: ~a"
-                 ast type (for/list ([pr (in-list problems)]) (format "~s: ~a" (problem-where pr) (problem-message pr)))))
-        (hash-set! lowerings ast (hash-set known type p))
+  (define known (hash-ref lowerings ast #hash()))
+  (define key (cons type passes))
+  (or (hash-ref known key #f)
+      (let* ([p0 (lower-program ast type)]
+             [_ (check! ast type 'lowering p0)]
+             [p (optimize p0 type passes #:verify (lambda (q) (problems-of q)))])
+        (hash-set! lowerings ast (hash-set known key p))
         p)))
+
+;; problems-of : Program -> (listof Problem)   everything the verifier asks of a FHIRPath program
+(define (problems-of p) (verify p #:addressed? #t #:dialect fhirpath-dialect #:step-check fhir-step-problem))
+;; check! : ast Symbol|#f Symbol Program -> Void   refuses a program that does not verify
+(define (check! ast type who p)
+  (define problems (problems-of p))
+  (unless (null? problems)
+    (error 'fhirpath "the Core IR ~a of ~s (focus ~a) made a program that does not verify: ~a"
+           who ast type (for/list ([pr (in-list problems)]) (format "~s: ~a" (problem-where pr) (problem-message pr))))))
 
 ;; A Direct is (Coll Env -> Coll): a back end's own in-process entry.
 ;; program-direct : Symbol Program -> Direct   once per program and back end

@@ -21,13 +21,18 @@
          (only-in "../ir.rkt" lowered)
          (only-in fhir/ir/harness differential ir-case report-differences report-text)
          (only-in "../error.rkt" exn:fp? exn:fp-kind)
-         (only-in fhir/ir/backend compile-program run-to-list)
+         (only-in fhir/ir/backend compile-program run-to-list compiled-direct)
          (only-in fhir/ir/check verify)
          (only-in fhir/ir/schema-check fhir-step-problem)
          (only-in "../ir/lower.rkt" lower-program)
-         (only-in "../ir/catalogue.rkt" fhirpath-dialect))
+         (only-in "../ir/catalogue.rkt" fhirpath-dialect)
+         (only-in "../ir/optimize.rkt" optimize pass-order current-ir-passes)
+         (only-in "../ir.rkt" [lowered lowered/passes]))
 
-(provide compare-evaluators check-needs check-tlp check-step-types arms verified run-arm root-type)
+;; all-passes : the names of every optimization pass, in order
+(define all-passes (map car pass-order))
+
+(provide compare-evaluators check-needs check-tlp check-step-types check-effects arms verified run-arm root-type opt-arms)
 
 ;; verified : ast Symbol|#f -> (listof Problem)   the program an expression lowers to for a focus of
 ;; this type, held to everything the verifier can ask: addressed, FHIRPath's dialect (the truth rule,
@@ -36,8 +41,11 @@
 (define (verified ast type)
   (with-handlers ([exn:fail? (lambda (e) (list (exn-message e)))])
     (define p (lower-program ast type))
+    (define q (optimize p type all-passes))         ; and through every optimization pass
     (append (verify p #:addressed? #t #:dialect fhirpath-dialect #:backend 'ir-tree #:step-check fhir-step-problem)
-            (verify p #:backend 'ir-closure))))
+            (verify p #:backend 'ir-closure)
+            (verify q #:addressed? #t #:dialect fhirpath-dialect #:backend 'ir-tree #:step-check fhir-step-problem)
+            (verify q #:backend 'ir-closure))))
 
 ;; outcome : (-> Coll) -> Outcome   (list 'value items), or (list 'error message) — and for an error
 ;; FHIRPath raised, its kind too (`exn:fp-kind`: 'semantic, 'execution …), which callers read: a
@@ -60,9 +68,26 @@
 ;; ir-tree-erased and ir-closure-erased lower with NO root type (every step dynamic): the erasure law,
 ;; a lowering's types may only cost, never change an answer (translation validation in its
 ;; differential form)
-(define arms '(tree compiled procedure procedure-again eval-fhirpath
-               ir-tree ir-closure ir-tree-procedure ir-closure-procedure ir-closure-procedure-again ir-closure-sink
-               ir-tree-erased ir-closure-erased))
+;; opt-arms: the optimization passes (ir/optimize.rkt), translation validation per pass: every pass
+;; on (both back ends, typed, and erased on ir-closure), and each pass alone on ir-closure
+(define opt-arms '(ir-tree-opt ir-closure-opt ir-closure-opt-erased
+                   ir-closure-opt-types ir-closure-opt-fold ir-closure-opt-scopes ir-closure-opt-fuse))
+(define arms (append '(tree compiled procedure procedure-again eval-fhirpath
+                       ir-tree ir-closure ir-tree-procedure ir-closure-procedure ir-closure-procedure-again ir-closure-sink
+                       ir-tree-erased ir-closure-erased)
+                     opt-arms))
+
+;; opt-arm : Arm -> (values Backend (listof PassName) Typed?) | #f   what an optimization arm runs
+(define (opt-arm arm)
+  (case arm
+    [(ir-tree-opt) (values 'ir-tree all-passes #t)]
+    [(ir-closure-opt) (values 'ir-closure all-passes #t)]
+    [(ir-closure-opt-erased) (values 'ir-closure all-passes #f)]
+    [(ir-closure-opt-types) (values 'ir-closure '(types) #t)]
+    [(ir-closure-opt-fold) (values 'ir-closure '(fold) #t)]
+    [(ir-closure-opt-scopes) (values 'ir-closure '(scopes) #t)]
+    [(ir-closure-opt-fuse) (values 'ir-closure '(fuse) #t)]
+    [else (values #f #f #f)]))
 
 ;; root-type : Coll -> Symbol | #f   the type the static pass is seeded with
 (define (root-type roots) (and (pair? roots) (null? (cdr roots)) (fhir? (car roots)) (fhir-type (car roots))))
@@ -75,8 +100,11 @@
 (define (procedure ast check evaluator)
   (hash-ref! procedures (list ast check evaluator) (lambda () (fhirpath-procedure/evaluator ast check evaluator))))
 
-;; run-arm : Arm Job -> Outcome   one job by one arm; a Job is (list ast roots externals check)
-(define (run-arm arm j)
+;; run-arm : Arm Job -> Outcome   one job by one arm; a Job is (list ast roots externals check).
+;; The IR's arms that are not optimization arms run the programs as lowered (no pass), whatever
+;; FHIRPATH_IR_PASSES says
+(define (run-arm arm j) (parameterize ([current-ir-passes '()]) (run-arm* arm j)))
+(define (run-arm* arm j)
   (define ast (car j)) (define roots (cadr j)) (define ext (caddr j)) (define check (cadddr j))
   (define (statically!)
     (when (and check (root-type roots)) (analyze ast (root-type roots) #:strict? (eq? check 'strict))))
@@ -99,7 +127,14 @@
      (outcome (lambda ()
                 (statically!)
                 (define-values (c _by) (compile-program (lowered ast (root-type roots)) 'ir-closure))
-                (run-to-list c (cons roots (make-env roots #:externals ext)))))]))
+                (run-to-list c (cons roots (make-env roots #:externals ext)))))]
+    [else
+     (define-values (backend passes typed?) (opt-arm arm))
+     (outcome (lambda ()
+                (statically!)
+                (define type (and typed? (root-type roots)))
+                (define-values (c _by) (compile-program (lowered/passes ast type passes) backend))
+                ((compiled-direct c) roots (make-env roots #:externals ext))))]))
 
 ;; compare-evaluators : name (listof (list ast roots externals check)) -> void
 ;; every job by every arm: the walker, the compiled evaluator, a fresh procedure and that
@@ -138,12 +173,16 @@
           [else (values f c)])))
 
 ;; check-needs : name (listof (list ast Node JSON)) -> void
-;; needs.rkt's law, by the tree walker: an expression with a Need answers no item (and raises
-;; nothing) in a resource whose JSON holds none of the Need's keys — the examples as published,
-;; and each example that does hold one read again with those keys taken out
+;; needs.rkt's law, by the tree walker and by the program through every optimization pass: an
+;; expression with a Need answers no item (and raises nothing) in a resource whose JSON holds none of
+;; the Need's keys — the examples as published, and each example that does hold one read again with
+;; those keys taken out
 (define (check-needs name jobs #:skipped-floor [floor 0])
   (define nothing (list 'value '()))
-  (define (answers ast node) (reference ast (list node) (hash) #f))
+  ;; the walker's answer, unless it is nothing; then the optimized program's (the law holds of both)
+  (define (answers ast node)
+    (define r (reference ast (list node) (hash) #f))
+    (if (equal? r nothing) (run-arm 'ir-closure-opt (list ast (list node) (hash) #f)) r))
   (define-values (said as-written removed bad)
     (for/fold ([said 0] [as-written 0] [removed 0] [bad '()]) ([j (in-list jobs)])
       (define ast (car j)) (define node (cadr j)) (define json (caddr j))
@@ -190,40 +229,99 @@
                                              (when seen (set-box! seen (cons (list T (if (fhir? x) (fhir-type x) x)) (unbox seen)))))
                                            coll))
                id)))
-;; guarded : Expr -> Expr   each typed step's source passed through the guard of its type
-(define (guarded x)
-  (local-require racket/match fhir/ir/ast)
-  (define (g y) (guarded y))
-  (match x
-    [(ir-nav s (and st (step-field _ _ T)) l) (ir-nav (ir-call (guard-op T) (list (g s)) l) st l)]
-    [(ir-nav s (and st (step-choice _ T _)) l) (ir-nav (ir-call (guard-op T) (list (g s)) l) st l)]
-    [(ir-nav s st l) (ir-nav (g s) st l)]
-    [(ir-let bs b l) (ir-let (for/list ([b (in-list bs)]) (list (car b) (g (cadr b)))) (g b) l)]
-    [(ir-call op os l) (ir-call op (map g os) l)]
-    [(ir-lazy-call op os l) (ir-lazy-call op (map g os) l)]
-    [(ir-if c t f l) (ir-if (g c) (g t) (g f) l)]
-    [(ir-each k s v b l) (ir-each k (g s) v (g b) l)]
-    [(ir-sort s ks l) (ir-sort (g s) (for/list ([k (in-list ks)]) (cons (g (car k)) (cdr k))) l)]
-    [(ir-aggregate s v b i l) (ir-aggregate (g s) v (g b) (and i (g i)) l)]
-    [(ir-new t fs l) (ir-new t (for/list ([f (in-list fs)]) (cons (car f) (g (cdr f)))) l)]
-    [_ x]))
+;; guarded : Expr (Expr -> Symbol|#f) -> (values Expr Natural)   each typed step's source passed
+;; through the guard of its type, and every node ir/types types (the types the passes rely on: the
+;; table is the program's own, `program-types`) passed through the guard of that type; with the
+;; number of guards
+(define (guarded x types)
+  (local-require racket/match fhir/ir/ast (only-in fhir/ir/passes map-children))
+  (define n 0)
+  (define (guard T y) (set! n (add1 n)) (ir-call (guard-op T) (list y) #f))
+  (define (g x)
+    (define y
+      (match x
+        [(ir-nav s (and st (step-field _ _ T)) l) (ir-nav (guard T (g s)) st l)]
+        [(ir-nav s (and st (step-choice _ T _)) l) (ir-nav (guard T (g s)) st l)]
+        [_ (map-children x (lambda (c _role) (g c)))]))
+    (define T (types x))
+    (if T (guard T y) y))
+  (define r (g x))
+  (values r n))
 (define (check-step-types name jobs)
-  (local-require (only-in "../ir/tree.rkt" tree-eval) (only-in fhir/ir/ast expr-program-expr))
-  (define-values (run reached bad)
-    (for/fold ([run 0] [reached 0] [bad '()]) ([j (in-list jobs)] #:when (root-type (cadr j)))
-      (define ast (car j)) (define roots (cadr j))
-      (define seen (box '()))
-      (define p (lower-program ast (root-type roots)))
-      (parameterize ([step-violations seen])
-        (with-handlers ([exn:fail? void])
-          (tree-eval (guarded (expr-program-expr p)) roots (make-env roots #:externals (caddr j)))))
-      (define-values (f1 c1) (resolved-steps p))
-      (values (add1 run) (+ reached f1 c1)
-              (if (null? (unbox seen)) bad (cons (list ast (root-type roots) (remove-duplicates (unbox seen))) bad)))))
-  (printf "  step types, ~a: ~a typed lowerings run with every resolved step guarded (~a steps); ~a let an item of another type reach a step\n"
-          name run reached (length bad))
-  (for ([b (in-list (take bad (min 5 (length bad))))]) (printf "    ~s over ~a: (claimed reached) ~s\n" (car b) (cadr b) (caddr b)))
-  (check-equal? (length bad) 0 (format "~a: a lowering claimed a type its items do not have" name)))
+  (local-require (only-in "../ir/tree.rkt" tree-eval) (only-in "../ir/types.rkt" program-types)
+                 (only-in fhir/ir/ast expr-program-expr))
+  (for ([passes (list '() all-passes)])
+    (define-values (run reached bad)
+      (for/fold ([run 0] [reached 0] [bad '()]) ([j (in-list jobs)] #:when (root-type (cadr j)))
+        (define ast (car j)) (define roots (cadr j)) (define type (root-type roots))
+        (define seen (box '()))
+        (define p (optimize (lower-program ast type) type passes))
+        (define-values (x guards) (guarded (expr-program-expr p) (program-types p type)))
+        (parameterize ([step-violations seen])
+          (with-handlers ([exn:fail? void])
+            (tree-eval x roots (make-env roots #:externals (caddr j)))))
+        (values (add1 run) (+ reached guards)
+                (if (null? (unbox seen)) bad (cons (list ast type (remove-duplicates (unbox seen))) bad)))))
+    (printf "  step types~a, ~a: ~a typed lowerings run with every resolved step and every typed node guarded (~a guards); ~a let an item of another type reach one\n"
+            (if (null? passes) "" " (every pass)") name run reached (length bad))
+    (for ([b (in-list (take bad (min 5 (length bad))))]) (printf "    ~s over ~a: (claimed reached) ~s\n" (car b) (cadr b) (caddr b)))
+    (check-equal? (length bad) 0 (format "~a: a lowering claimed a type its items do not have" name))))
+
+;; ---- the effects the passes rely on, held to what programs do ----------------------------------
+;; check-effects : name (listof Job) -> void
+;; fhir/ir/effects (with FHIRPath's facts, ir/effects.rkt) says of each node whether it may raise and
+;; how many items it holds; the passes skip, compute ahead and stop early by it. So the claim itself is
+;; checked, as the step types are: every node of each lowering (and of each optimized program) is run
+;; by ir-tree inside a guard that records a node said not to raise that raised, or said to hold none,
+;; one or at most one item that held more (or, said to hold exactly one, held another number).
+(define fx-violations (make-parameter #f))
+(define fx-guards (make-hash))                 ; (card . raises?) -> op id
+(define (fx-guard card raises?)
+  (hash-ref! fx-guards (cons card raises?)
+             (lambda ()
+               (local-require (only-in fhir/ir/catalogue make-op-entry register-op-entry! register-implementation!))
+               (define id (string->symbol (format "test.fx.~a.~a" card (if raises? "raises" "pure"))))
+               (register-op-entry! (make-op-entry id #:min 1 #:max 1 #:lazy? #t #:owner 'fhirpath-tests))
+               (define (note! what) (define b (fx-violations)) (when b (set-box! b (cons what (unbox b)))))
+               (register-implementation!
+                'ir-tree id
+                (lambda (operands coll e ev)
+                  (define v (with-handlers ([exn:fail? (lambda (x) (unless raises? (note! (list 'raised (exn-message x)))) (raise x))])
+                              (ev (car operands) coll e)))
+                  (when (list? v)
+                    (define n (length v))
+                    (unless (case card [(none) (= n 0)] [(one) (= n 1)] [(opt) (<= n 1)] [else #t])
+                      (note! (list 'card card n))))
+                  v))
+               id)))
+(define (check-effects name jobs)
+  (local-require racket/match fhir/ir/ast fhir/ir/effects (only-in fhir/ir/passes map-children)
+                 (only-in "../ir/tree.rkt" tree-eval) (only-in "../ir/effects.rkt" fhirpath-program-effects))
+  (for ([passes (list '() all-passes)])
+    (define-values (run guards bad)
+      (for/fold ([run 0] [guards 0] [bad '()]) ([j (in-list jobs)])
+        (define ast (car j)) (define roots (cadr j)) (define type (root-type roots))
+        (define p (optimize (lower-program ast type) type passes))
+        (define table (fhirpath-program-effects p type))
+        (define n 0)
+        (define (g x)
+          (define y (map-children x (lambda (c _r) (g c))))
+          (define f (table x))
+          (cond [(and f (or (not (fx-raises? f)) (not (eq? (fx-card f) 'many))))
+                 (set! n (add1 n))
+                 (ir-lazy-call (fx-guard (fx-card f) (fx-raises? f)) (list y) #f)]
+                [else y]))
+        (define x (g (expr-program-expr p)))
+        (define seen (box '()))
+        (parameterize ([fx-violations seen])
+          (with-handlers ([exn:fail? void])
+            (tree-eval x roots (make-env roots #:externals (caddr j)))))
+        (values (add1 run) (+ guards n)
+                (if (null? (unbox seen)) bad (cons (list ast type (remove-duplicates (unbox seen))) bad)))))
+    (printf "  effects~a, ~a: ~a programs run with every node the inference says something of guarded (~a guards); ~a broke a claim\n"
+            (if (null? passes) "" " (every pass)") name run guards (length bad))
+    (for ([b (in-list (take bad (min 5 (length bad))))]) (printf "    ~s over ~a: ~s\n" (car b) (cadr b) (caddr b)))
+    (check-equal? (length bad) 0 (format "~a: the effect inference said what a program did not do" name))))
 
 ;; ---- ternary logic partitioning (fhir/ir/harness `tlp-partition`) ---------------------------
 ;; check-tlp : name (listof (list ast Node)) (listof ast) -> void

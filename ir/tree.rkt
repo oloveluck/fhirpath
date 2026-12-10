@@ -16,7 +16,8 @@
 ;;;   (each k s x b)   over s's items in order, each the focus and $this of b (its own scope,
 ;;;                 $index its position): map appends; filter keeps an item whose b, a Truth, is
 ;;;                 true; all is true while every b is (stopping at the first that is not); exists
-;;;                 is true when any b is (every item tested); repeat / repeat-all as functions.rkt's
+;;;                 is true when any b is (every item tested); any is exists stopping at the first true
+;;                 b; find is the first item whose b is true, or none; repeat / repeat-all as functions.rkt's
 ;;;   (sort s keys) the items in their natural order, or by the keys (each with the item as focus)
 ;;;   (aggregate s $total b i)   functions.rkt's aggregate()
 ;;;   (new T fields)   an instance selector over the focus
@@ -95,6 +96,9 @@
     [(filter) (for/list ([x (in-list s)] [i (in-naturals)] #:when (run x i)) x)]
     [(all) (list (for/and ([x (in-list s)] [i (in-naturals)]) (run x i)))]
     [(exists) (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (run x i)) x)))]
+    ;; the kinds that stop (a pass writes them where the body is pure and cannot raise)
+    [(any) (list (for/or ([x (in-list s)] [i (in-naturals)]) (run x i)))]
+    [(find) (or (for/first ([x (in-list s)] [i (in-naturals)] #:when (run x i)) (list x)) '())]
     [(repeat) (repeat-proj s body e tree-eval)]
     [(repeat-all) (repeat-all s body e tree-eval)]))
 

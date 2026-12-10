@@ -145,4 +145,93 @@ this machine wall time moved by a third between two runs of one build.
   parameters filed under them, where each parameter is now asked "is one of your keys here?").
   After 5 the question is a few probes a parameter — about a twentieth of extraction.
 - **Fusing `where(…).exists()` and the like** (stop at the first item that holds): it would skip
-  an error a later item raises, which the walker reports. The two evaluators must agree.
+  an error a later item raises, which the walker reports. The two evaluators must agree. (Built
+  since over the IR, where an effect inference says when the test cannot raise: "Optimization
+  passes over the IR", below.)
+
+## Optimization passes over the IR (2026-12-10; docs/core-ir.md phase 2)
+
+The IR's back ends (ir.rkt: `ir-tree`, `ir-closure`) run what the lowering made; this round asks
+what passes OVER the IR buy, each kept only if it is correct and pays (or another pass needs it).
+CLAUDE.md, "Optimization passes over the IR", says what each does and how it is held correct.
+
+**The benchmark, widened.** Two workloads were added to `tests/bench.rkt`, because the survey's
+lesson is that tiny inputs measure fixed costs and hide per-item ones (no MIMIC data is here, so
+the long loops are built from US Core):
+- **union-search**: the multi-base search expressions WHOLE (`Patient.name | Practitioner.name`)
+  over each US Core example of a base type (2,281 evaluations): a consumer that indexes with the
+  published expression as it stands;
+- **loops**: one Bundle of every US Core example four times (920 entries), with the Bundle's own
+  R4 constraints at their elements (1,849 evaluations) and ten idioms a program writes over a
+  Bundle (`tests/bench.rkt` `loop-expressions-text`: where/exists/first/empty/count/all/select/ofType).
+Arms now run in ONE process, alternated (`BENCH_ARMS=compiled:none,ir-closure:all,ir-closure:fold
+…`, `BENCH_ALTERNATIONS`): 25 rounds of 20 passes an arm, five alternations, CPU time outside
+collection, the least round reported. The quantum of the clock is about 2% of a round here.
+
+**Measured before building** (how many of the bench's distinct programs each pass would change):
+search 492 programs — every one starts with the resource type's name (the `types` pass), nothing
+folds or fuses; constraints 183 — 31 `where(…).exists()` and 5 `where(…).empty()`, 31 loop bodies
+with an invariant part (every one reading `%resource`), almost nothing closed; suite 910 — 699
+with a closed operation; union-search 118 — every one with a branch rooted at another type.
+
+**Results** (least µs an evaluation; compiled is eval.rkt's closure compiler, today's default):
+
+| workload | compiled | ir-closure | + all passes | types | fold | scopes | fuse |
+|---|---|---|---|---|---|---|---|
+| search | 0.230 | 0.216 | 0.202 | 0.197 | 0.250 | 0.240 | 0.221 |
+| constraints | 0.799 | 0.745 | 0.772 | 0.772 | 0.745 | 0.745 | 0.745 |
+| suite | 1.611 | 1.557 | 1.074 | 1.557 | 1.074 | 1.557 | 1.557 |
+| union-search | 4.033 | 2.652 | 0.964 | 1.381 | 2.762 | 2.477 | 2.696 |
+| loops | 9.871 | 9.656 | 9.279 | 9.629 | 9.602 | 9.575 | 9.279 |
+
+(each pass alone on ir-closure; a difference under ~7% is within this machine's spread.) Each
+loop idiom over the 920-entry Bundle, alone (400 runs, least of 15):
+`entry.resource.ofType(Observation).where(status = 'final').first()` 168 -> 88 µs (`find`);
+`entry.exists(resource.ofType(Encounter).status = 'finished')` 170 -> 25 µs (`any`; the compiled
+evaluator 355); `entry.where(fullUrl.exists()).exists()` 70 -> 58 µs (the first entry holds, but the
+source is still listed whole); the others, which cannot stop early (`count`, `isDistinct`, `select`,
+a `where` whose test holds of none), unchanged.
+- **types** pays where it applies: every search branch loses its head step (−9%), and a multi-base
+  expression's foreign branches become `{}` (−48% alone).
+- **fold** pays on the suite (−31%: 650 of its programs hold closed arithmetic and comparisons) and
+  nowhere else; it is also what turns `(nav {} …)` of a foreign branch into `{}`.
+- **scopes** pays on union-search (−7% alone, a scope per union operand) and lets the others finish
+  the job there: all four together −64%.
+- **fuse** fuses 36 constraint programs (35 stop early: 262 evaluations), but their loops are short
+  (an element's few codings): no measurable change; over long collections it is what changes most
+  (2x and 7x above). Kept: it is the one pass whose gain grows with the data.
+- **Hoisting loop invariants: not built.** Counted first over every benchmark program after the
+  other passes: 0 pure invariant subexpressions in a loop body. The 33 programs with an invariant
+  part (dom-3's `%resource.descendants()…` inside `contained.where(…)`, bdl-3/4's `%resource.type`
+  inside `entry.all(…)`) all read an external, which may be unbound and raise: computed before a loop
+  that runs zero times (dom-3's `contained` nearly always is empty) it would raise where the program
+  does not. What it would take: a binding evaluated at its first use (a new IR form, and ir-closure
+  binding names), measured on bdl-3/4 over a large Bundle.
+- **The Need analysis as an IR pass: not built** (needs.rkt over the AST is what the store uses; the
+  passes keep its law: check-needs now also asks the optimized program).
+
+**Defects found on the way** (each now has a test that fails without its fix): the lowering said
+`x as Quantity` holds FHIR Quantities where its items may be System quantities (found by guarding
+every typed node, not only steps); the types pass, skipping a navigation that could not hold,
+silenced the note sql-on-fhir quotes about an R4 element read as R6 (a navigation READS a lazy
+node, which records what it left out: a pass skips only what reads nothing; fuse's early exit is
+the one place a program reads less, said in CLAUDE.md).
+
+Confirmed after the last changes (the reads rule, `specifier-type`), the same way (compiled / ir-closure /
+ir-closure with every pass): search 0.221 / 0.230 / 0.211, constraints 0.799 / 0.799 / 0.772, suite
+1.665 / 1.665 / 1.020, union-search 4.296 / 3.047 / 1.008, loops 9.710 / 9.602 / 9.225. So with
+the passes the IR's closure back end is level with today's closure compiler on search and
+constraints and faster on the rest (suite −39%, union-search −77%, loops −5%, long single loops 2x
+to 14x). A proposal, not a change: the owner decides the default evaluator.
+
+**Mutation** (`tests/mutation.rkt --phase2`): 28 mutants of the passes and of what they rely on (a
+fold that folds a raising operation, or a clock or a trace; an external taken for a constant; `A and
+false` without its guard; a type test decided the wrong way, of a subtype, of several items; a head
+naming a datatype ancestor; fusion stopping early through a raising test; empty() without its not;
+any index made find; each of FHIRPath's facts made unsound; the types of select and repeat; `&` said
+not to raise; `any` as `all`; `find` the last). First run: 22 killed, 6 survived. Each survivor read:
+four were killed by tests written for them (a trace or `today()` folded; `{}.ofType(Coding) is
+Coding`; `name.Element`; the rules run on ir-closure as well as ir-tree, and a `find` over several
+items that hold), two are shown equivalent (the clause keeping a test out of the fold restates the
+closed rule's `list?`; the read-back check never rejects a value FHIRPath computes today — probed
+over every value kind and its edges). 26 killed of 26 non-equivalent: 100%.

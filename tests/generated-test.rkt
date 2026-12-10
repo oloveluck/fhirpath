@@ -200,8 +200,9 @@
   (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-fhirpath (fhirpath->string ast))))
 
 ;; arms : the evaluators compared, the walker first
-(define gen-arms '(tree compiled procedure ir-tree ir-closure ir-tree-procedure ir-closure-procedure
-                   ir-closure-sink ir-tree-erased ir-closure-erased))
+(define gen-arms (append '(tree compiled procedure ir-tree ir-closure ir-tree-procedure ir-closure-procedure
+                           ir-closure-sink ir-tree-erased ir-closure-erased)
+                         opt-arms))
 
 ;; outcomes-differ : ast Node check -> (or/c #f (list Arm Outcome Outcome))
 (define (outcomes-differ ast node check)
@@ -279,7 +280,20 @@
     "name.select(use).given" "name.count().given" "name.exists().given" "name.aggregate($total, given)" "name.aggregate($total, gender)"
     "(1 | 2).select($index)" "(3 | 4).where($index = 1)" "(7 | 8).all($index < 2)" "(1 | 2 | 3).sort($this).select($index)"
     "@2019-02-29 | 1" "(1 | 2).first() | @2019-02-29" "Practitioner.name | name" "name | Observation.code"
-    "(1 | 2).single().nope()" "(1 | 2).single().first(1)"))
+    "(1 | 2).single().nope()" "(1 | 2).single().first(1)"
+    ;; the optimization passes: a fold that would raise, a loop that must not stop early, the Boolean
+    ;; rewrites, type tests decided by the types, a scope that defines a name
+    "(1 + 2) * 3 = 9" "1 / 0" "1 + 'a'" "{}.first() | 2" "@2019-02-29.exists() and false" "false and @2019-02-29.exists()"
+    "name.where(given.single() = 'x').exists()" "name.where(family.exists()).exists()" "name.where(family.exists()).first()"
+    "name.where(given.single() = 'x').first()" "name.where(family.exists()).empty()" "name.where(use = 'x')[0]"
+    "name.exists(given = 'x')" "(1 | 2).where($this = 2).exists()" "(1 | 2).where($this.single() = 2).first()"
+    "active and false" "name.given and false" "true or name.given.single()" "name.given or true"
+    "Patient.name.ofType(HumanName)" "name.ofType(Quantity)" "name.ofType(Nonsense)" "name.as(HumanName)" "name.first().as(HumanName)"
+    "name.where($this is HumanName)" "name.where($this is Quantity)" "Patient.name | Practitioner.name"
+    "name.select(given.defineVariable('g').select(%g))" "(1).defineVariable('v') | %v" "iif(true, 1, (1 | 2).single())"
+    "{}.ofType(Coding) is Coding" "name.Element" "name.HumanName" "(1 / 3) * name.count()"
+    "(1 | 2 | 3).where($this = 2 or $this = 3).first()" "(1 | 2 | 3).where($this = 2 or $this = 3)[0]"
+    "name.where(family.exists() or given.exists()).first()"))
 
 ;; ---- the run ----------------------------------------------------------------------------------
 (module+ test
@@ -315,6 +329,8 @@
                (and d* (cadr d*)) (and d* (car d*)) (and d* (caddr d*))))
      ;; the types the typed lowerings claim, held to the items that reach each step
      (check-step-types "generated" (for/list ([j (in-list jobs)]) (list (car j) (list (car (cadr j))) (hash) #f)))
+     ;; the effects the passes rely on, held to what the programs do
+     (check-effects "generated" (for/list ([j (in-list jobs)]) (list (car j) (list (car (cadr j))) (hash) #f)))
      (check-equal? (length unverified) 0 "a generated expression lowers to a program that does not verify")
      ;; written expressions, for what generating reaches too seldom (a mutant of the back ends
      ;; survived each until it was here): $index in a fold, the error rule behind a short circuit,

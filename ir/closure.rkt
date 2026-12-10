@@ -136,6 +136,12 @@
     [(exists) (lambda (coll e)
                 (define s (cs coll e))
                 (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) x))))]
+    [(any) (lambda (coll e)
+             (define s (cs coll e))
+             (list (for/or ([x (in-list s)] [i (in-naturals)]) (cb (list x) (proj-env e x i)))))]
+    [(find) (lambda (coll e)
+              (define s (cs coll e))
+              (or (for/first ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) (list x)) '()))]
     [(repeat) (lambda (coll e) (repeat-proj (cs coll e) cb e ev))]
     [(repeat-all) (lambda (coll e) (repeat-all (cs coll e) cb e ev))]
     [else (lambda (coll e) (fp-error 'semantic (format "no loop of kind ~a" kind)))]))

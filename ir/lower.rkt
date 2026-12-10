@@ -54,7 +54,7 @@
                   schema-field-ftype ftype-tag ftype-type-name)
          "catalogue.rkt")
 
-(provide lower-program lower-expr fhirpath-params)
+(provide lower-program lower-expr fhirpath-params step-for same-type-functions known-type specifier-type literal-type)
 
 ;; fhirpath-params : the names an expression is evaluated with
 (define fhirpath-params '($focus $this $index $total))
@@ -104,7 +104,7 @@
              #f)]
     [(fp-typeop op operand type)
      (define-values (x _) (lower operand T this-T))
-     (values (call (if (eq? op 'is) 'fp.op.is 'fp.op.as) x (lit type)) (and (eq? op 'as) (known-type type)))]
+     (values (call (if (eq? op 'is) 'fp.op.is 'fp.op.as) x (lit type)) (and (eq? op 'as) (specifier-type type)))]
     [(fp-binop op l r) (values (lower-binop op l r T this-T) #f)]
     [(fp-call target name args) (lower-call target name args T this-T)]
     [(fp-new type elements)
@@ -158,7 +158,7 @@
         (values (ir-aggregate s '$total (per-item body) i #f) #f)]
        [((or 'ofType 'is 'as) (list a))
         (define t (type-of-specifier a))
-        (values (call (function-id name) s (lit t)) (and (not (eq? name 'is)) t (known-type t)))]
+        (values (call (function-id name) s (lit t)) (and (not (eq? name 'is)) t (specifier-type t)))]
        [('children '()) (values (ir-nav s (step-children) #f) #f)]
        [('descendants '()) (values (ir-nav s (step-descendants) #f) #f)]
        [(_ _)
@@ -183,6 +183,14 @@
 
 ;; known-type : Symbol -> Symbol | #f   a type a step may be resolved against: one with a schema
 (define (known-type t) (and (symbol? t) (type-schema-of t) t))
+
+;; specifier-type : Symbol -> Symbol | #f   the type the items of ofType(T)/as(T) are known to be: T when
+;; it has a schema and names no System type too — an unqualified `Quantity` keeps System quantities as
+;; well as FHIR ones (types.rkt: FHIR first, then System), so their items are not all FHIR Quantities.
+;; Found when every typed node was held to its items (tests/evaluator-harness.rkt `check-step-types`,
+;; 2026-12-10): `(5 days as Quantity)` was said to hold FHIR Quantities
+(define system-names '(Boolean Integer Long Decimal String Date DateTime Time Quantity SimpleTypeInfo))
+(define (specifier-type t) (and (symbol? t) (not (memq t system-names)) (known-type t)))
 
 ;; step-for : Symbol Type -> (values Step Type)   the step `name` from a focus of type S
 (define (step-for name S)

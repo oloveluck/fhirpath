@@ -161,12 +161,18 @@
     [_ #f]))
 
 ;; ---- the causes, as predicates -------------------------------------------------------------------
-;; cause-holds? : Symbol (listof Coll|'focus) -> Boolean   may a raise with these operands be for this
-;; cause (ir/catalogue.rkt `causes`)? 'kind, 'terminology, 'name-taken and 'refused hold of any raise
-;; (what is of the right kind is not decided here); the others are decided by the operands
-(define (cause-holds? cause ops)
+;; cause-holds? : OpEntry Symbol (listof Coll|'focus) -> Boolean   may a raise with these operands be for
+;; this cause (ir/catalogue.rkt `causes`)? 'kind, 'terminology, 'name-taken and 'refused hold of any
+;; raise (what is of the right kind is not decided here); the others are decided by the operands.
+;; 'several holds only when an operand at a position the entry says holds one item ('one or 'opt;
+;; every position, when the entry states no cardinality) holds two or more — what fhir/ir/effects
+;; relies on to settle the cause (2026-12-10: it held of an operand anywhere before)
+(define (cause-holds? e cause ops)
   (case cause
-    [(several) (for/or ([o (in-list ops)]) (>= (size o) 2))]
+    [(several) (define cards (match (traits-cardinality (op-entry-traits e)) [(cardinality cs _) cs] [_ #f]))
+               (for/or ([o (in-list ops)] [i (in-naturals)])
+                 (and (>= (size o) 2)
+                      (or (not cards) (>= i (length cards)) (memq (card-count (list-ref cards i)) '(one opt)))))]
     [(type) (member (and (pair? ops) (pair? (cdr ops)) (cadr ops)) '((#f) (nonsense) (Nonsense)))]
     [(runaway) (for/or ([o (in-list (cdr ops))]) (> (size o) 0))]
     [(kind terminology name-taken refused) #t]
@@ -232,7 +238,7 @@
         (violation 'raises '() #f (format "no predicate for the cause ~s" c)))
       (for*/list ([_ (in-range (* 2 n))] [ops (in-value (operands e (sample-arity)))] [out (in-value (call e impl ops))]
                   #:when (raised? out)
-                  #:unless (and (exn:fp? (cadr out)) (for/or ([c (in-list causes)]) (cause-holds? (cause-named c) ops))))
+                  #:unless (and (exn:fp? (cadr out)) (for/or ([c (in-list causes)]) (cause-holds? e (cause-named c) ops))))
         (violation 'raises ops out (if (exn:fp? (cadr out)) "a raise for no cause it names" "the host raised, not FHIRPath")))))
    ;; order
    (if (traits-order-sensitive? tr)
@@ -365,6 +371,12 @@
    (check-not-false (memq 'cardinality (planted 'fp.combine (lambda (t) (struct-copy traits t [cardinality (cardinality (list (card 'many 'none) (card 'one 'raise)) (card 'many 'none))])))))
    (check-not-false (memq 'raises (planted 'fp.single (lambda (t) (struct-copy traits t [raises '()])))))
    (check-not-false (memq 'raises (planted 'fp.upper (lambda (t) (struct-copy traits t [raises (list (hash-ref causes 'several))])))))
+   ;; the several-items cause holds only at a position said to hold one item: `and` (whose only cause
+   ;; it is) said to take any number at both cannot explain its raise for several (what
+   ;; fhir/ir/effects settles by)
+   (check-not-false (memq 'raises (planted 'fp.op.and (lambda (t) (struct-copy traits t [cardinality (cardinality (list (card 'many 'none) (card 'many 'none)) (card 'opt 'none))])))))
+   ;; a result said to hold at most one item that holds more
+   (check-not-false (memq 'cardinality (planted 'fp.children (lambda (t) (struct-copy traits t [cardinality (cardinality (list (card 'many 'none)) (card 'opt 'none))])))))
    (check-not-false (memq 'order (planted 'fp.first (lambda (t) (struct-copy traits t [order-sensitive? #f])))))
    (check-not-false (memq 'monoid (planted 'fp.sum (lambda (t) (struct-copy traits t [monoid (monoid 'fp.op.- #f #f #t)])))))
    (check-not-false (memq 'monoid (planted 'fp.min (lambda (t) (struct-copy traits t [monoid (monoid 'fp.min #f #f #t)])))))
