@@ -24,7 +24,7 @@
          (submod "../environment.rkt" unchecked)
          (only-in (submod "../functions.rkt" unchecked) proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs)
          (only-in "../runtime.rkt" lit->coll new-instance*)
-         "literal.rkt" "input.rkt" (only-in "tree.rkt" tree-supports?))
+         "literal.rkt" "input.rkt" (only-in "tree.rkt" supports-on?))
 
 (provide closure-compile closure-supports?)
 
@@ -86,10 +86,9 @@
      (define impl (operation op))
      (define cs (map closure-compile operands))
      (lambda (coll e) (impl cs coll e ev))]
-    [(ir-if c t f _)
-     (define true? (operation 'fp.is-true))
+    [(ir-if c t f _)                                          ; c is a Truth (the truth rule)
      (define cc (closure-compile c)) (define ct (closure-compile t)) (define cf (closure-compile f))
-     (lambda (coll e) (if (true? e (cc coll e)) (ct coll e) (cf coll e)))]
+     (lambda (coll e) (if (cc coll e) (ct coll e) (cf coll e)))]
     [(ir-each kind source _ body _) (compile-each kind (closure-compile source) (closure-compile body))]
     [(ir-sort source keys _)
      (define cs (closure-compile source))
@@ -121,29 +120,30 @@
     [(list c0 c1 c2) (lambda (coll e) (let* ([a (c0 coll e)] [b (c1 coll e)] [c (c2 coll e)]) (impl e a b c)))]
     [_ (lambda (coll e) (apply impl e (for/list ([c (in-list cs)]) (c coll e))))]))
 
-;; compile-each : Kind Compiled Compiled -> Compiled   ir-tree's loops, the truth test found now
+;; compile-each : Kind Compiled Compiled -> Compiled   ir-tree's loops; a test kind's body is a
+;; Truth (a call of the truth op: the verifier holds every program to that)
 (define (compile-each kind cs cb)
-  (define true? (operation 'fp.is-true))
   (case kind
     [(map) (lambda (coll e)
              (define s (cs coll e))
              (append* (for/list ([x (in-list s)] [i (in-naturals)]) (cb (list x) (proj-env e x i)))))]
     [(filter) (lambda (coll e)
                 (define s (cs coll e))
-                (for/list ([x (in-list s)] [i (in-naturals)] #:when (true? e (cb (list x) (proj-env e x i)))) x))]
+                (for/list ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) x))]
     [(all) (lambda (coll e)
              (define s (cs coll e))
-             (list (for/and ([x (in-list s)] [i (in-naturals)]) (true? e (cb (list x) (proj-env e x i))))))]
+             (list (for/and ([x (in-list s)] [i (in-naturals)]) (cb (list x) (proj-env e x i)))))]
     [(exists) (lambda (coll e)
                 (define s (cs coll e))
-                (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (true? e (cb (list x) (proj-env e x i)))) x))))]
+                (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) x))))]
     [(repeat) (lambda (coll e) (repeat-proj (cs coll e) cb e ev))]
     [(repeat-all) (lambda (coll e) (repeat-all (cs coll e) cb e ev))]
     [else (lambda (coll e) (fp-error 'semantic (format "no loop of kind ~a" kind)))]))
 
-;; closure-supports? : Program -> Boolean   what ir-tree supports, without a let that binds names
+;; closure-supports? : Program -> Boolean   what ir-tree supports (every operation implemented here,
+;; or by the reference: operation-for), without a let that binds names
 (define (closure-supports? p)
-  (and (tree-supports? p)
+  (and (supports-on? 'ir-closure p)
        (let no-bindings? ([x (expr-program-expr p)])
          (match x
            [(ir-let bs body _) (and (null? bs) (no-bindings? body))]

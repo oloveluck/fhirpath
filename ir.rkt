@@ -17,6 +17,8 @@
 
 (require racket/contract racket/match
          fhir/ir/ast fhir/ir/backend
+         (only-in fhir/ir/check verify problem-where problem-message)
+         (only-in fhir/ir/schema-check fhir-step-problem)
          (only-in fhir/model/registry type-registry-generation)
          "ir/catalogue.rkt" "ir/lower.rkt"
          (only-in "ir/tree.rkt" tree-eval tree-supports?)
@@ -41,12 +43,19 @@
     (hash-clear! lowerings) (hash-clear! directs)
     (set! generation now)))
 
-;; lowered : ast Symbol|#f -> Program   the expression lowered for a focus of this type, once
+;; lowered : ast Symbol|#f -> Program   the expression lowered for a focus of this type, once, and
+;; verified: a program that does not verify (fhir/ir/check with FHIRPath's dialect, every var
+;; addressed, every step held to the type it names: fhir/ir/schema-check) is refused before it
+;; runs — that is a fault of the lowering, never of the expression (`exn:fail`, naming the problems)
 (define (lowered ast type)
   (fresh!)
   (define known (hash-ref lowerings ast #hasheq()))
   (or (hash-ref known type #f)
       (let ([p (lower-program ast type)])
+        (define problems (verify p #:addressed? #t #:dialect fhirpath-dialect #:step-check fhir-step-problem))
+        (unless (null? problems)
+          (error 'fhirpath "the Core IR lowering of ~s (focus ~a) made a program that does not verify: ~a"
+                 ast type (for/list ([pr (in-list problems)]) (format "~s: ~a" (problem-where pr) (problem-message pr)))))
         (hash-set! lowerings ast (hash-set known type p))
         p)))
 
@@ -94,6 +103,14 @@
     (check-equal? (run b "name.given.count() + 1") '(3))
     (check-equal? (run b "gender = 'male' and name.exists()") '(#t))
     (check-equal? (run b "nope()") "fhirpath: unknown function nope()"))
+  ;; an ir-if (FHIRPath's lowering makes none: iif is a lazy call) run by both back ends: the test
+  ;; a Truth, each branch taken when it should be
+  (define (if-program c)
+    (expr-program '() 'Any (ir-if (ir-call 'fp.is-true (list (ir-lit c (ty-system 'Boolean) #f)) #f)
+                                  (ir-lit 1 (ty-system 'Integer) #f) (ir-lit 2 (ty-system 'Integer) #f) #f)))
+  (for ([b '(ir-tree ir-closure)])
+    (check-equal? ((program-direct b (if-program #t)) (list pat) (make-env (list pat))) '(1))
+    (check-equal? ((program-direct b (if-program #f)) (list pat) (make-env (list pat))) '(2)))
   ;; lowered once per AST and type
   (define ast (parse-fhirpath "name.given"))
   (check-eq? (lowered ast 'Patient) (lowered ast 'Patient))

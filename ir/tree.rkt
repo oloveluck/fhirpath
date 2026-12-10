@@ -12,18 +12,20 @@
 ;;;   (nav s step)  the Input protocol's step (ir/input.rkt), over s's items
 ;;;   (call op …)   the operands in order, then the catalogue's implementation (ir/catalogue.rkt)
 ;;;   (lazy-call op …)  the implementation, handed the operands and this evaluator
-;;;   (if c t e)    the catalogue's truth test (fp.is-true) on c
+;;;   (if c t e)    c is a Truth: a call of the truth op (fp.is-true), the verifier says so
 ;;;   (each k s x b)   over s's items in order, each the focus and $this of b (its own scope,
-;;;                 $index its position): map appends; filter keeps an item whose b is [true];
-;;;                 all is true while every b is (stopping at the first that is not); exists is
-;;;                 true when any b is (every item tested); repeat / repeat-all as functions.rkt's
+;;;                 $index its position): map appends; filter keeps an item whose b, a Truth, is
+;;;                 true; all is true while every b is (stopping at the first that is not); exists
+;;;                 is true when any b is (every item tested); repeat / repeat-all as functions.rkt's
 ;;;   (sort s keys) the items in their natural order, or by the keys (each with the item as focus)
 ;;;   (aggregate s $total b i)   functions.rkt's aggregate()
 ;;;   (new T fields)   an instance selector over the focus
-;;; A truth is never read from a host boolean: it is the catalogue's fp.is-true.
+;;; THE TRUTH RULE (fhir/ir/ast): a test is a call of the language's truth operation, which answers
+;;; a Truth (Racket's #t or #f); this back end reads true or false from a Truth and nothing else.
+;;; The verifier (fhir/ir/check, with fhirpath-dialect) holds every program to it.
 
 (require racket/match racket/list
-         fhir/ir/ast fhir/ir/catalogue fhir/ir/input
+         fhir/ir/ast fhir/ir/catalogue fhir/ir/input (only-in fhir/ir/check verify)
          (submod "../error.rkt" unchecked)
          (submod "../environment.rkt" unchecked)
          (only-in (submod "../functions.rkt" unchecked) proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs
@@ -31,7 +33,7 @@
          (only-in "../runtime.rkt" lit->coll new-instance*)
          "literal.rkt" "input.rkt" "catalogue.rkt")
 
-(provide tree-eval tree-supports?)
+(provide tree-eval tree-supports? supports-on?)
 
 ;; protocol : the Input protocol the back end reads data through
 (define protocol fhir-node-protocol)
@@ -60,7 +62,7 @@
      (define colls (for/list ([o (in-list operands)]) (tree-eval o coll e)))
      (apply (operation op) e colls)]
     [(ir-lazy-call op operands _) ((operation op) operands coll e tree-eval)]
-    [(ir-if c t f _) (if (true? e (tree-eval c coll e)) (tree-eval t coll e) (tree-eval f coll e))]
+    [(ir-if c t f _) (if (tree-eval c coll e) (tree-eval t coll e) (tree-eval f coll e))]
     [(ir-each kind source _ body _) (each kind (tree-eval source coll e) body e)]
     [(ir-sort source keys _)
      (define s (tree-eval source coll e))
@@ -85,33 +87,32 @@
   (or (implementation 'ir-tree op)
       (lambda _ (fp-error 'semantic (format "no implementation of ~a" op)))))
 
-;; true? : Env Coll -> Boolean   the catalogue's truth test: is the collection [true]?
-(define (true? e c) ((operation 'fp.is-true) e c))
-
 ;; each : Kind Coll Expr Env -> Coll   the loop, item by item in order
 (define (each kind s body e)
   (define (run x i) (tree-eval body (list x) (proj-env e x i)))
   (case kind
     [(map) (append* (for/list ([x (in-list s)] [i (in-naturals)]) (run x i)))]
-    [(filter) (for/list ([x (in-list s)] [i (in-naturals)] #:when (true? e (run x i))) x)]
-    [(all) (list (for/and ([x (in-list s)] [i (in-naturals)]) (true? e (run x i))))]
-    [(exists) (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (true? e (run x i))) x)))]
+    [(filter) (for/list ([x (in-list s)] [i (in-naturals)] #:when (run x i)) x)]
+    [(all) (list (for/and ([x (in-list s)] [i (in-naturals)]) (run x i)))]
+    [(exists) (list (pair? (for/list ([x (in-list s)] [i (in-naturals)] #:when (run x i)) x)))]
     [(repeat) (repeat-proj s body e tree-eval)]
     [(repeat-all) (repeat-all s body e tree-eval)]))
 
-;; tree-supports? : Program -> Boolean   an expr-program of the forms above, its operations all
-;; implemented, its loops binding $this and its folds $total
-(define (tree-supports? p)
+;; tree-supports? : Program -> Boolean   an expr-program that verifies (fhir/ir/check) with
+;; FHIRPath's dialect and every operation implemented for ir-tree, its forms those above, its loops
+;; binding $this and its folds $total
+(define (tree-supports? p) (supports-on? 'ir-tree p))
+;; supports-on? : Symbol Program -> Boolean   the same, every operation implemented for this back end
+(define (supports-on? backend p)
   (match p
-    [(expr-program _ _ x) (supported? x)]
+    [(expr-program _ _ x) (and (supported? x) (null? (verify p #:dialect fhirpath-dialect #:backend backend)))]
     [_ #f]))
 (define (supported? x)
   (match x
     [(or (? ir-lit?) (? ir-var?) (? ir-ext?)) #t]
     [(ir-let bs body _) (and (andmap (lambda (b) (supported? (cadr b))) bs) (supported? body))]
     [(ir-nav s _ _) (supported? s)]
-    [(or (ir-call op operands _) (ir-lazy-call op operands _))
-     (and (implementation 'ir-tree op) (andmap supported? operands))]
+    [(or (ir-call _ operands _) (ir-lazy-call _ operands _)) (andmap supported? operands)]
     [(ir-if c t f _) (and (supported? c) (supported? t) (supported? f))]
     [(ir-each _ s '$this b _) (and (supported? s) (supported? b))]
     [(ir-sort s keys _) (and (supported? s) (andmap (lambda (k) (supported? (car k))) keys))]

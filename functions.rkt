@@ -590,7 +590,10 @@
 (def! 'conformsTo #:min 1 #:max 1
       (lambda (s a e ev)
         (define url (str1 (car a)))
-        (define tn (and url (string->symbol (last (string-split url "/")))))
+        ;; the profile's type is its url's last step; a url with none ('', '/') names no type (it
+        ;; was `last` of nothing: a crash of the host, found by tests/traits-test.rkt)
+        (define steps (if url (string-split url "/") '()))
+        (define tn (and (pair? steps) (string->symbol (last steps))))
         (cond [(null? s) '()]
               [(not (and tn (known-type? tn))) (fp-error 'semantic "conformsTo: unknown profile")]
               [else (list (and (for/and ([x (in-list s)]) (item-is? x tn)) #t))])))

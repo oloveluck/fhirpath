@@ -26,15 +26,27 @@
 
 (require racket/list
          fhir/ir/catalogue
+         (only-in fhir/ir/check dialect)
          (submod "../error.rkt" unchecked)
          (submod "../functions.rkt" unchecked)
          (only-in (submod "../operators.rkt" unchecked) apply-binop apply-unary)
          (only-in "../runtime.rkt" eval-typeop index-of-coll))
 
-(provide fhirpath-backends binary-operators implementation-of operator-id function-id)
+(provide fhirpath-backends fhirpath-dialect truth-op causes binary-operators implementation-of operator-id function-id)
 
 ;; fhirpath-backends : the back ends these implementations are registered for
 (define fhirpath-backends '(ir-tree ir-closure))
+
+;; fhirpath-dialect : what FHIRPath declares of its programs to the verifier (fhir/ir/check): its
+;; truth operation, fp.is-true ("is the collection [true]?"), and the operands that are literals —
+;; a type test's type specifier (the lowering reads it once: a Symbol, or #f when the argument is
+;; none), and the kind and message of fp.fail (the error a program raises is in the program). The
+;; implementations are written for those operands only (tests/traits-test.rkt draws them so).
+(define truth-op 'fp.is-true)
+(define literal-operands
+  '((fp.ofType (1 . type)) (fp.is (1 . type)) (fp.as (1 . type)) (fp.op.is (1 . symbol)) (fp.op.as (1 . symbol))
+    (fp.fail (-2 . symbol) (-1 . string))))
+(define fhirpath-dialect (dialect 'fhirpath truth-op literal-operands))
 
 ;; binary-operators : the operators of operators.rkt's apply-binop (and/or are lazy: short-circuit)
 (define binary-operators '(= != ~ !~ and or xor implies < > <= >= + - * / div mod & union in contains))
@@ -45,17 +57,37 @@
 (define (function-id name) (string->symbol (format "fp.~a" name)))
 
 ;; ---- traits, as tables -------------------------------------------------------------------------
-;; propagates-subject : an empty subject gives an empty result, raising nothing for it
+;; Every table below is a claim a pass may trust, and tests/traits-test.rkt checks each one against
+;; what the implementations do (2026-12-10; the first run found 23 claims wrong, each narrowed here:
+;; the notes say which). A function in no table claims nothing of that kind.
+
+;; causes : the causes a FHIRPath operation may raise for, by name (an entry's `raises` are these
+;; texts); the test holds each raise to one of them by a predicate over the operands
+(define causes
+  (hasheq 'several "an operand of several items where one is expected"
+          'kind "an operand of a kind the operation does not take"
+          'type "a type specifier that names no type, or none"
+          'terminology "no terminology service, or one that cannot answer"
+          'runaway "a projection that keeps finding items"
+          'name-taken "a name that is taken"
+          'refused "always: the call the language refuses"))
+(define (cause-texts names) (for/list ([n (in-list names)]) (hash-ref causes n)))
+
+;; propagates-subject : an empty subject gives an empty result, raising nothing, whatever the
+;; arguments (each within its cardinality). Taken out, because an empty subject with an argument
+;; of a kind the function does not take still raises: as conformsTo contains decode difference
+;; duration encode endsWith escape extension hasExtension indexOf is lastIndexOf matches matchesFull
+;; ofType pathname replace replaceMatches split startsWith unescape (ofType/is/as also raise for a
+;; type argument that is none, `x.is(1)`)
 (define propagates-subject
-  '(first last tail single distinct resolve children descendants where select repeat repeatAll extension
-    skip take upper lower trim length toChars startsWith endsWith contains indexOf lastIndexOf matches
-    matchesFull substring replace replaceMatches split escape unescape encode decode abs truncate floor
+  '(first last tail single distinct resolve children descendants where select repeat repeatAll
+    skip take upper lower trim length toChars substring abs truncate floor
     ceiling round sqrt exp ln log power toString toInteger toDecimal toBoolean toQuantity toLong toDate
     toDateTime toTime convertsToBoolean convertsToDate convertsToDateTime convertsToDecimal
     convertsToInteger convertsToLong convertsToQuantity convertsToString convertsToTime intersect exclude
-    ofType as is hasExtension sum min max avg precision lowBoundary highBoundary comparable getValue not
-    yearOf monthOf dayOf hourOf minuteOf secondOf millisecondOf timezoneOffsetOf dateOf timeOf duration
-    difference join type sort trace conformsTo pathname))
+    sum min max avg precision lowBoundary highBoundary comparable getValue not
+    yearOf monthOf dayOf hourOf minuteOf secondOf millisecondOf timezoneOffsetOf dateOf timeOf
+    join type sort trace))
 ;; one-subject : a subject of several items is an error (they read it as one value)
 (define one-subject
   '(upper lower trim length toChars startsWith endsWith contains indexOf lastIndexOf matches matchesFull
@@ -64,52 +96,73 @@
     convertsToDate convertsToDateTime convertsToDecimal convertsToInteger convertsToLong
     convertsToQuantity convertsToString convertsToTime not iif single as is yearOf monthOf dayOf hourOf
     minuteOf secondOf millisecondOf timezoneOffsetOf dateOf timeOf duration difference))
-;; many-arguments : the arguments that are collections, not one value
-(define many-arguments '(intersect exclude combine union subsetOf supersetOf))
+;; argument-cards : Symbol Natural -> (listof Card)   each argument's cardinality: one value, else an
+;; error, unless a table says otherwise. The collections (set functions, a lazy function's
+;; projections and branches, a sort key) claim nothing; and so do the arguments these functions read
+;; the FIRST item of when given several, where the specification asks for an error (a departure of
+;; the engine, kept as it is: comparable convertsToQuantity toQuantity log power round)
+(define many-arguments
+  '(intersect exclude combine union subsetOf supersetOf comparable convertsToQuantity toQuantity log power
+    round sort aggregate coalesce select repeat repeatAll trace))
+(define (argument-cards name n)
+  (case name
+    [(iif) (list (card 'one 'raise) (card 'many 'none) (card 'many 'none))]
+    [(defineVariable) (list (card 'one 'raise) (card 'many 'none))]
+    [else (for/list ([_ (in-range n)])
+            (if (memq name many-arguments) (card 'many 'none) (card 'one 'raise)))]))
 ;; cannot-raise : functions that raise nothing whatever they are given
 (define cannot-raise
   '(first last tail distinct children descendants count empty isDistinct type trace getValue hasValue
     combine union intersect exclude subsetOf supersetOf select resolve today now timeOfDay))
-;; order-sensitive : the result, as a bag, depends on the order of the subject's items
-(define order-sensitive '(first last tail skip take join aggregate sort))
-;; effect-of : Symbol -> (listof Effect)   beyond purity
+;; order-sensitive : the result, as a bag, depends on the order of an operand's items. Besides the
+;; functions that are about order, those that read the first item of a subject of several where the
+;; specification asks for an error (abs exp getValue highBoundary ln log lowBoundary power
+;; precision sqrt), min and max (of equal items of two kinds, `1` and `1.0`, the first is the
+;; answer), those that keep the first of equal items (distinct union intersect repeat: `0 | 0.0` is
+;; [0], `0.0 | 0` is [0.0]), and comparable
+(define order-sensitive
+  '(first last tail skip take join aggregate sort
+    abs exp getValue highBoundary ln log lowBoundary power precision sqrt min max
+    distinct union intersect repeat comparable))
+;; effect-of : Symbol -> (listof Effect)   beyond purity (defineVariable binds a name in the
+;; environment's scope: a second call there raises)
 (define (effect-of name)
   (case name
     [(today now timeOfDay) '(clock)]
     [(resolve pathname) '(data)]
     [(memberOf subsumes subsumedBy expand validateVS translate) '(terminology)]
     [(trace) '(trace)]
+    [(defineVariable) '(binds)]
     [else '()]))
-;; monoid-of : Symbol -> Monoid | #f   the folds among the functions
+;; monoid-of : Symbol -> Monoid | #f   the folds among the functions (min and max are not
+;; commutative: of equal items of two kinds the first wins)
 (define (monoid-of name)
   (case name
     [(sum count) (monoid 'fp.op.+ (if (eq? name 'count) 0 #f) #f #t)]
-    [(min) (monoid 'fp.min #f #f #t)]
-    [(max) (monoid 'fp.max #f #f #t)]
+    [(min) (monoid 'fp.min #f #f #f)]
+    [(max) (monoid 'fp.max #f #f #f)]
     [(allTrue) (monoid 'fp.op.and #t #f #t)]
     [(anyTrue) (monoid 'fp.op.or #f #t #t)]
     [(allFalse) (monoid 'fp.op.and #t #f #t)]    ; over the items negated
     [(anyFalse) (monoid 'fp.op.or #f #t #t)]
     [else #f]))
-;; raise-cause : Symbol -> String   why a function may raise
-(define (raise-cause name)
-  (cond [(memq name one-subject) "a subject or an argument of several items where one is expected"]
-        [(memq name '(ofType as is)) "an argument that is no type specifier, or names no type"]
-        [(memq name '(memberOf subsumes subsumedBy expand validateVS translate)) "no terminology service, or one that cannot answer"]
-        [(memq name '(where all exists iif)) "a test that answers several items"]
-        [(eq? name 'repeatAll) "a projection that keeps finding items"]
-        [(eq? name 'defineVariable) "a name that is taken"]
-        [else "an operand of a kind the function does not take"]))
+;; raise-causes : Symbol -> (listof Symbol)   why a function may raise
+(define (raise-causes name)
+  (cond [(memq name cannot-raise) '()]
+        [(memq name '(ofType as is)) '(several type)]
+        [(memq name '(memberOf subsumes subsumedBy expand validateVS translate)) '(terminology)]
+        [(memq name '(where all exists)) '(several)]
+        [(eq? name 'repeatAll) '(runaway)]
+        [(eq? name 'defineVariable) '(name-taken kind)]
+        [else '(several kind)]))
 
 ;; function-traits : Symbol Fn -> Traits
 (define (function-traits name f)
-  (define n-args (if (eqv? (fn-max f) +inf.0) 1 (fn-max f)))
   (traits (if (memq name propagates-subject) (propagation 'empty '(0)) 'none)
           (cardinality (cons (card (if (memq name one-subject) 'one 'many) (if (memq name one-subject) 'raise 'none))
-                             (for/list ([_ (in-range n-args)])
-                               (if (memq name many-arguments) (card 'many 'none) (card 'one 'raise))))
+                             (argument-cards name (fn-max f)))
                        (card 'many 'none))
-          (if (memq name cannot-raise) '() (list (raise-cause name)))
+          (cause-texts (raise-causes name))
           (and (memq name order-sensitive) #t)
           (monoid-of name)))
 
@@ -144,17 +197,28 @@
                [else (lambda (e s . args) (proc s args e #f))])))
 
 ;; the operators ---------------------------------------------------------------------------------
-;; operator-traits : Symbol -> Traits
+;; operator-traits : Symbol -> Traits   = != ~ !~ compare collections item by item (their operands
+;; are collections), union joins them, in and contains test one item against a collection; & reads
+;; the first item of an operand of several (a departure: the specification asks for an error), so it
+;; claims nothing of its operands and is order-sensitive; so is union (of equal items it keeps the
+;; first: `0 | 0.0` is [0]), and = and != (they compare two collections item by item, in order)
 (define (operator-traits op)
   (define positions
     (case op
       [(= != < > <= >= + - * / div mod) '(0 1)]
       [(in) '(0)] [(contains) '(1)]
       [else #f]))
+  (define one (card 'one 'raise)) (define many (card 'many 'none))
   (traits (if positions (propagation 'empty positions) 'none)
-          (cardinality (list (card 'one 'raise) (card 'one 'raise)) (card 'opt 'none))
-          (if (memq op '(union ~ !~)) '() (list "an operand of several items, or of a kind the operator does not take"))
-          #f
+          (case op
+            [(= != ~ !~ &) (cardinality (list many many) (card 'opt 'none))]
+            [(union) (cardinality (list many many) (card 'many 'none))]
+            [(and or) (cardinality (list one many) (card 'opt 'none))]   ; the second is not read when the first decides
+            [(in) (cardinality (list one many) (card 'opt 'none))]
+            [(contains) (cardinality (list many one) (card 'opt 'none))]
+            [else (cardinality (list one one) (card 'opt 'none))])
+          (if (memq op '(union ~ !~)) '() (cause-texts '(several kind)))
+          (and (memq op '(& union = !=)) #t)
           (case op [(and) (monoid 'fp.op.and #t #f #t)] [(or) (monoid 'fp.op.or #f #t #t)] [else #f])))
 
 (for ([op (in-list binary-operators)])
@@ -173,27 +237,31 @@
                        (if (equal? lv (list #t)) (list #t) (apply-binop 'or lv (ev (cadr operands) coll e))))]
                [else (lambda (e a b) (apply-binop op a b))])))
 
-(define may-raise-traits (traits 'none 'unstated '("an operand of several items, or of a kind the operator does not take") #f #f))
+(define one (card 'one 'raise)) (define literal (card 'one 'none)) (define many (card 'many 'none))
+(define (raising . cards) (traits (propagation 'empty '(0)) (cardinality cards (card 'opt 'none)) (cause-texts '(several kind)) #f #f))
 (register! (make-op-entry 'fp.op.neg #:min 1 #:max 1 #:effects '(pure may-raise) #:spec (format "~a#math" spec)
-                          #:owner 'fhirpath #:traits (struct-copy traits may-raise-traits [propagates (propagation 'empty '(0))]))
+                          #:owner 'fhirpath #:traits (raising one))
            (lambda (e a) (apply-unary '- a)))
 (register! (make-op-entry 'fp.op.pos #:min 1 #:max 1 #:spec (format "~a#math" spec) #:owner 'fhirpath
-                          #:traits (traits (propagation 'empty '(0)) 'unstated '() #f #f))
+                          #:traits (traits (propagation 'empty '(0)) (cardinality (list many) (card 'many 'none)) '() #f #f))
            (lambda (e a) (apply-unary '+ a)))
 (register! (make-op-entry 'fp.op.index #:min 2 #:max 2 #:effects '(pure may-raise) #:spec (format "~a#index-integer-collection" spec)
-                          #:owner 'fhirpath #:traits (struct-copy traits may-raise-traits [propagates (propagation 'empty '(0))]))
+                          #:owner 'fhirpath #:traits (struct-copy traits (raising many one) [order-sensitive? #t]))
            (lambda (e t i) (index-of-coll t i)))
 (register! (make-op-entry 'fp.op.is #:min 2 #:max 2 #:effects '(pure may-raise) #:spec (format "~a#is-type-specifier" spec)
-                          #:owner 'fhirpath #:traits (struct-copy traits may-raise-traits [propagates (propagation 'empty '(0))]))
+                          #:owner 'fhirpath #:traits (raising one literal))
            (lambda (e x tc) (eval-typeop 'is x (car tc))))
+;; `x as T` keeps the items that are T (a filter: the engine's decision, fhirpath/CLAUDE.md), so its
+;; operand and result are collections; an unknown T raises even of an empty operand
 (register! (make-op-entry 'fp.op.as #:min 2 #:max 2 #:effects '(pure may-raise) #:spec (format "~a#as-type-specifier" spec)
-                          #:owner 'fhirpath #:traits (struct-copy traits may-raise-traits [propagates (propagation 'empty '(0))]))
+                          #:owner 'fhirpath #:traits (traits 'none (cardinality (list many literal) (card 'many 'none))
+                                                             (cause-texts '(several kind)) #f #f))
            (lambda (e x tc) (eval-typeop 'as x (car tc))))
 (register! (make-op-entry 'fp.is-true #:min 1 #:max 1 #:effects '(pure may-raise) #:spec (format "~a#singleton-evaluation-of-collections" spec)
-                          #:owner 'fhirpath #:traits (traits 'none 'unstated '("a collection of several items") #f #f))
+                          #:owner 'fhirpath #:traits (traits 'none 'unstated (cause-texts '(several)) #f #f))
            (lambda (e c) (eq? #t (as-sys c))))
 (register! (make-op-entry 'fp.fail #:min 2 #:max +inf.0 #:effects '(may-raise) #:spec (format "~a#errors" spec)
-                          #:owner 'fhirpath #:traits (traits 'none 'unstated '("always: the call the language refuses") #f #f))
+                          #:owner 'fhirpath #:traits (traits 'none 'unstated (cause-texts '(refused)) #f #f))
            (lambda (e . colls)
              (define n (length colls))
              (fp-error (car (list-ref colls (- n 2))) (car (list-ref colls (- n 1))))))
@@ -211,10 +279,14 @@
     (for*/list ([name (in-list (function-names))] #:when (for/or ([a (in-list argument-shapes)]) (strict-call? name a)))
       name))
   (check-equal? (length strict) 14)
-  (for ([name (in-list strict)])
+  ;; extension() is strict to needs.rkt only of a string literal (`{}.extension(5)` raises): the
+  ;; trait, which holds whatever the argument, cannot say that, so it says nothing of extension()
+  (for ([name (in-list strict)] #:unless (eq? name 'extension))
     (check-true (propagates-empty? (op-entry-named (function-id name)) 0) (format "~a: strict-call? says it propagates nothing" name)))
+  (check-false (propagates-empty? (op-entry-named 'fp.extension) 0))
   (check-equal? (length (for/list ([name (in-list (function-names))] #:when (propagates-empty? (op-entry-named (function-id name)) 0)) name))
                 (length propagates-subject))
+  (check-equal? (op-entry-effects (op-entry-named 'fp.defineVariable)) '(binds may-raise))
   ;; every function of functions.rkt has its entry, and both back ends an implementation
   (check-equal? (length (function-names)) 124)
   (for ([name (in-list (function-names))])

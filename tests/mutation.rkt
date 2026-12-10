@@ -1,0 +1,237 @@
+#lang racket/base
+
+;;; mutation.rkt — mutation analysis of the IR lowering and its back ends (DeMillo, Lipton & Sayward
+;;; 1978: a test suite is as good as the faults it tells apart; its score is the share of mutants
+;;; it kills). NOT run by `raco test` (info.rkt omits it): it takes about a minute a mutant.
+;;;
+;;;   racket tests/mutation.rkt [--only name,…] [--keep]
+;;;
+;;; The package is copied into the scratch directory given by FHIRPATH_MUTATION_DIR (else the
+;;; system's temporary directory), its compiled files deleted and compiled once; the copy shadows
+;;; the installed fhirpath through PLTCOLLECTS (collection paths come before the package links).
+;;; Then each mutant — one textual change to ir/lower.rkt, ir/tree.rkt, ir/closure.rkt, ir/input.rkt
+;;; or ir/catalogue.rkt, which must match its file exactly once — is applied alone, the IR's part of
+;;; the tests is run in the copy, and the file is put back:
+;;;   the ir/ modules' own tests and ir.rkt's; tests/evaluator-r5-test.rkt and evaluator-test.rkt
+;;;   (the published material on every arm, every lowered program verified); generated-test.rkt;
+;;;   lower-test.rkt; traits-test.rkt.
+;;; A mutant is KILLED when a test fails (or the copy no longer compiles: counted apart, as
+;;; stillborn) and SURVIVES when every test passes. A surviving mutant is either killed by a new
+;;; test or shown equivalent (EQUIVALENT below says why); the report prints both.
+;;; The copy is deleted at the end unless --keep.
+
+(require racket/list racket/string racket/file racket/path racket/system racket/port racket/cmdline)
+
+;; A Mutant is (mutant Name File Old New Why): Old replaced by New in File (relative to the package).
+(struct mutant (name file old new why) #:transparent)
+
+(define mutants
+  (list
+   ;; ---- ir/lower.rkt ---------------------------------------------------------------------------
+   (mutant 'lower-binop-swapped "ir/lower.rkt" "(call (operator-id op) (sub l) (sub r))" "(call (operator-id op) (sub r) (sub l))"
+           "a binary operator's operands swapped")
+   (mutant 'lower-union-scope "ir/lower.rkt" "(call 'fp.op.union (scope (sub (union-branch l))) (scope (sub (union-branch r))))"
+           "(call 'fp.op.union (sub (union-branch l)) (scope (sub (union-branch r))))" "a union operand's scope dropped")
+   (mutant 'lower-union-branch "ir/lower.rkt" "(scope (sub (union-branch l)))" "(scope (sub l))" "union-branch not applied")
+   (mutant 'lower-arg-scope "ir/lower.rkt" "(scope (in-focus a))" "(in-focus a)" "an eager argument's scope dropped")
+   (mutant 'lower-and-or "ir/lower.rkt" "[(and or) (ir-lazy-call (operator-id op)" "[(and or) (ir-lazy-call (operator-id (if (eq? op 'and) 'or 'and))"
+           "and and or exchanged")
+   (mutant 'lower-all-exists "ir/lower.rkt" "[(where) 'filter] [(select) 'map] [else name]" "[(where) 'filter] [(select) 'map] [(all) 'exists] [(exists) 'all] [else name]"
+           "all and exists exchanged (each kind)")
+   (mutant 'lower-where-select "ir/lower.rkt" "[(where) 'filter] [(select) 'map] [else name]" "[(where) 'map] [(select) 'map] [else name]"
+           "where made a map")
+   (mutant 'lower-repeat-all "ir/lower.rkt" "[('repeat (list c)) (values (ir-each 'repeat s" "[('repeat (list c)) (values (ir-each 'repeat-all s"
+           "repeat made repeat-all")
+   (mutant 'lower-choice-order "ir/lower.rkt" "(values (step-choice name S (choice-members-for S name)) #f)"
+           "(values (step-choice name S (reverse (choice-members-for S name))) #f)" "a choice step's members reversed")
+   (mutant 'lower-field-many "ir/lower.rkt" "(values (step-field name (not (eqv? (schema-field-max f) 1)) S)"
+           "(values (step-field name (eqv? (schema-field-max f) 1) S)" "a field step's many? inverted")
+   (mutant 'lower-select-type "ir/lower.rkt" "(and (eq? name 'where) S))" "S)" "select's items given the subject's type")
+   (mutant 'lower-crit-focus "ir/lower.rkt" "(define (per-item a) (let-values ([(x _) (lower a S S)]) x))"
+           "(define (per-item a) (let-values ([(x _) (lower a T this-T)]) x))" "a loop body typed by the call's focus")
+   (mutant 'lower-sort-minus "ir/lower.rkt" "[(fp-unop '- inner) (cons (per-item inner) 'desc)]" "[(fp-unop '- inner) (cons (per-item inner) 'asc)]"
+           "a key -k sorted ascending")
+   (mutant 'lower-is-as "ir/lower.rkt" "(call (if (eq? op 'is) 'fp.op.is 'fp.op.as)" "(call (if (eq? op 'is) 'fp.op.as 'fp.op.is)"
+           "the is and as operators exchanged")
+   (mutant 'lower-lazy-eager "ir/lower.rkt" "(values (if lazy?" "(values (if #f" "a lazy function called eagerly")
+   (mutant 'lower-fail-subject "ir/lower.rkt" "[problem (values (fail (list s) 'semantic problem) #f)]" "[problem (values (fail '() 'semantic problem) #f)]"
+           "a refused call raises before its subject is evaluated")
+   (mutant 'lower-index-swapped "ir/lower.rkt" "(values (call 'fp.op.index t i) S)" "(values (call 'fp.op.index i t) S)" "t[i]'s operands swapped")
+   (mutant 'lower-children "ir/lower.rkt" "[('children '()) (values (ir-nav s (step-children) #f) #f)]"
+           "[('children '()) (values (ir-nav s (step-descendants) #f) #f)]" "children() made descendants()")
+   (mutant 'lower-truth "ir/lower.rkt" "(if (memq kind test-kinds) (call truth-op (per-item c)) (per-item c))" "(per-item c)"
+           "a test body not passed through the truth op")
+   (mutant 'lower-agg-init-type "ir/lower.rkt" "(lower (car init) S this-T)" "(lower (car init) T this-T)" "aggregate's init typed by the call's focus")
+   (mutant 'lower-same-type "ir/lower.rkt" "'(first last tail single skip take distinct intersect exclude trace)"
+           "'(first last tail single skip take distinct intersect exclude trace count)" "count() said to keep its subject's type")
+   ;; ---- ir/tree.rkt ---------------------------------------------------------------------------
+   (mutant 'tree-filter "ir/tree.rkt" "[(filter) (for/list ([x (in-list s)] [i (in-naturals)] #:when (run x i)) x)]"
+           "[(filter) (for/list ([x (in-list s)] [i (in-naturals)] #:unless (run x i)) x)]" "filter keeps what fails")
+   (mutant 'tree-all "ir/tree.rkt" "[(all) (list (for/and ([x (in-list s)] [i (in-naturals)]) (run x i)))]"
+           "[(all) (list (for/or ([x (in-list s)] [i (in-naturals)]) (run x i)))]" "all as or")
+   (mutant 'tree-exists "ir/tree.rkt" "[(exists) (list (pair? (for/list" "[(exists) (list (null? (for/list" "exists inverted")
+   (mutant 'tree-if "ir/tree.rkt" "(if (tree-eval c coll e) (tree-eval t coll e) (tree-eval f coll e))"
+           "(if (tree-eval c coll e) (tree-eval f coll e) (tree-eval t coll e))" "if's branches exchanged")
+   (mutant 'tree-agg-init "ir/tree.rkt" "(define start (if init (tree-eval init s e) '()))" "(define start (if init (tree-eval init coll e) '()))"
+           "aggregate's init against the outer focus")
+   (mutant 'tree-let-scope "ir/tree.rkt" "(define e* (env-clone-vars e))" "(define e* e)" "a let's scope not its own")
+   (mutant 'tree-sort-dir "ir/tree.rkt" "(cons (car k) (eq? (cdr k) 'desc))" "(cons (car k) (eq? (cdr k) 'asc))" "sort directions inverted")
+   (mutant 'tree-map-index "ir/tree.rkt" "(define (run x i) (tree-eval body (list x) (proj-env e x i)))" "(define (run x i) (tree-eval body (list x) (proj-env e x 0)))"
+           "$index always 0 in a loop")
+   (mutant 'tree-call-order "ir/tree.rkt" "(apply (operation op) e colls)" "(apply (operation op) e (reverse colls))" "a call's operands reversed")
+   ;; ---- ir/closure.rkt ------------------------------------------------------------------------
+   (mutant 'closure-call2 "ir/closure.rkt" "(let* ([a (c0 coll e)] [b (c1 coll e)]) (impl e a b))" "(let* ([b (c1 coll e)] [a (c0 coll e)]) (impl e a b))"
+           "a two-operand call's operands evaluated right to left")
+   (mutant 'closure-call2-swap "ir/closure.rkt" "(let* ([a (c0 coll e)] [b (c1 coll e)]) (impl e a b))" "(let* ([a (c0 coll e)] [b (c1 coll e)]) (impl e b a))"
+           "a two-operand call's operands swapped")
+   (mutant 'closure-filter "ir/closure.rkt" "#:when (cb (list x) (proj-env e x i))) x))]" "#:unless (cb (list x) (proj-env e x i))) x))]"
+           "filter keeps what fails")
+   (mutant 'closure-let-scope "ir/closure.rkt" "(lambda (coll e) (cb coll (env-clone-vars e)))" "(lambda (coll e) (cb coll e))" "an empty let's scope dropped")
+   (mutant 'closure-focus-nav "ir/closure.rkt" "[(ir-var '$focus _ _) (lambda (coll e) (nav coll))]" "[(ir-var '$focus _ _) (lambda (coll e) (nav (env-this e)))]"
+           "a step of the focus reads $this")
+   (mutant 'closure-literal-error "ir/closure.rkt" "(if value (lambda (coll e) value) (lambda (coll e) (lit->coll lit)))" "(lambda (coll e) (or value '()))"
+           "a literal that is an error answers nothing")
+   (mutant 'closure-agg-index "ir/closure.rkt" "(cb (list x) (env-with-total (proj-env e x i) total))" "(cb (list x) (env-with-total (proj-env e x 0) total))"
+           "$index always 0 in aggregate")
+   (mutant 'closure-sort-default "ir/closure.rkt" "[(null? keys) (lambda (coll e) (sort (cs coll e) (lambda (x y) (< (sys-cmp x y) 0))))]"
+           "[(null? keys) (lambda (coll e) (sort (cs coll e) (lambda (x y) (> (sys-cmp x y) 0))))]" "sort() descending")
+   ;; ---- ir/input.rkt --------------------------------------------------------------------------
+   (mutant 'input-choice-first "ir/input.rkt" "(append-map (lambda (k) (field-values item k)) keys)" "(field-values item (car keys))"
+           "a choice reads its first member only")
+   (mutant 'input-choice-guard "ir/input.rkt" "[(and (fhir? item) (eq? (fhir-type item) type) (eq? (fhir-ref item name no-field) no-field))"
+           "[(and (fhir? item) (eq? (fhir-ref item name no-field) no-field))" "a choice step's type guard dropped")
+   (mutant 'input-choice-fallback "ir/input.rkt" "[else (other (list item))]))" "[else '()]))" "an item of another type answers nothing")
+   (mutant 'input-children "ir/input.rkt" "[(step-children) (lambda (coll) (append-map node-children coll))]"
+           "[(step-children) (lambda (coll) (append-map node-children (reverse coll)))]" "children() of the items in reverse")
+   ;; ---- ir/catalogue.rkt (the operations the back ends run) ----------------------------------
+   (mutant 'catalogue-and-short "ir/catalogue.rkt" "(if (equal? lv (list #f)) (list #f) (apply-binop 'and lv (ev (cadr operands) coll e)))"
+           "(apply-binop 'and lv (ev (cadr operands) coll e))" "and no longer short-circuits")
+   (mutant 'catalogue-is-true "ir/catalogue.rkt" "(lambda (e c) (eq? #t (as-sys c))))" "(lambda (e c) (pair? c)))" "the truth test: not empty")
+   (mutant 'catalogue-fail-kind "ir/catalogue.rkt" "(fp-error (car (list-ref colls (- n 2))) (car (list-ref colls (- n 1))))"
+           "(fp-error 'execution (car (list-ref colls (- n 1))))" "fp.fail raises every error as an execution error")))
+
+;; EQUIVALENT : Name -> String   mutants shown to change nothing observable, and why. None now.
+;; Four were claimed so in the first run ("types only cost": lower-select-type, lower-crit-focus,
+;; lower-agg-init-type, lower-same-type — a wrongly claimed type changes no answer, which the erasure
+;; arms show). That is true of today's back ends and false for an optimizer that trusts a step's
+;; type, so the claim was checked instead (evaluator-harness.rkt `check-step-types`: every item that
+;; reaches a typed step is of its type) and the generator writes steps after calls: all four are
+;; killed. A mutant added later that cannot be killed goes here, with the reason.
+(define equivalent (hash))
+
+;; ---- running ----------------------------------------------------------------------------------
+;; MUTATION_TESTS=phase1 runs only the tests phase 1 had: the ir modules' own and the evaluator
+;; differential over the published material, the tests/ files as phase 1 committed them (61cf2a6,
+;; read with git from the package's own checkout: before the erased arms, the multi-base group and
+;; the step-type guards). The score before this pass's tests. (The modules' own test submodules
+;; are as they are now: they live in the files mutated, and their shape checks follow step-field's
+;; third field.)
+(define phase1? (equal? (getenv "MUTATION_TESTS") "phase1"))
+(define phase1-commit "61cf2a6")
+(define phase1-files '("tests/evaluator-harness.rkt" "tests/evaluator-test.rkt" "tests/evaluator-r5-test.rkt" "tests/material.rkt"))
+(define test-files
+  (if phase1?
+      '("ir/lower.rkt" "ir/tree.rkt" "ir/closure.rkt" "ir/input.rkt" "ir/catalogue.rkt" "ir.rkt"
+        "tests/evaluator-r5-test.rkt" "tests/evaluator-test.rkt")
+      '("ir/lower.rkt" "ir/tree.rkt" "ir/closure.rkt" "ir/input.rkt" "ir/catalogue.rkt" "ir.rkt"
+        "tests/evaluator-r5-test.rkt" "tests/evaluator-test.rkt" "tests/generated-test.rkt"
+        "tests/lower-test.rkt" "tests/traits-test.rkt")))
+
+;; run : Path (listof String) -> (values Boolean String)   a command in the copy, with its output
+(define (run dir args)
+  (define out (open-output-string))
+  (define ok?
+    (parameterize ([current-directory (build-path dir "fhirpath")]
+                   [current-output-port out] [current-error-port out]
+                   [current-environment-variables (environment-variables-copy (current-environment-variables))])
+      (putenv "PLTCOLLECTS" (string-append (path->string dir) ":"))
+      (apply system* (find-executable-path "raco") args)))
+  (values ok? (get-output-string out)))
+
+;; failing-files : String -> (listof String)   the test files raco test's output says failed: a
+;; FAILURE or ERROR block, or a report of a differing evaluator, under its file's header
+(define (failing-files log)
+  (define-values (_ failed)
+    (for/fold ([file #f] [failed '()]) ([line (in-list (string-split log "\n"))])
+      (define header (regexp-match #rx"^raco test: (?:\\(submod )?\\(file \"([^\"]+)\"\\)" line))
+      (cond [header (values (cadr header) failed)]
+            [(and file (or (regexp-match? #rx"^(FAILURE|ERROR)" line) (regexp-match? #rx" [1-9][0-9]* differ" line)
+                           (regexp-match? #rx"^[^ ].*(error|violation|does not verify)" line)))
+             (values file (if (member file failed) failed (cons file failed)))]
+            [else (values file failed)])))
+  (reverse failed))
+
+;; apply-mutant! : Path Mutant -> String   the file's text before (to put back); raises when Old is
+;; not in the file exactly once
+(define (apply-mutant! dir m)
+  (define file (build-path dir "fhirpath" (mutant-file m)))
+  (define text (file->string file))
+  (define n (length (regexp-match-positions* (regexp-quote (mutant-old m)) text)))
+  (unless (= n 1) (error 'mutation "~a: the text to change occurs ~a times in ~a" (mutant-name m) n (mutant-file m)))
+  (call-with-output-file file #:exists 'truncate
+    (lambda (o) (write-string (string-replace text (mutant-old m) (mutant-new m) #:all? #f) o)))
+  text)
+
+(module+ main
+  (define only #f) (define keep? #f) (define check? #f)
+  (command-line #:once-each
+                [("--only") names "mutants to run (comma-separated)" (set! only (map string->symbol (string-split names ",")))]
+                [("--keep") "keep the copy" (set! keep? #t)]
+                [("--check") "only say whether each mutant's text occurs once in its file" (set! check? #t)])
+  (when check?
+    (for ([m (in-list mutants)])
+      (define text (file->string (collection-file-path (mutant-file m) "fhirpath")))
+      (define n (length (regexp-match-positions* (regexp-quote (mutant-old m)) text)))
+      (unless (= n 1) (printf "  ~a: ~a occurrences in ~a\n" (mutant-name m) n (mutant-file m))))
+    (printf "mutation: ~a mutants checked\n" (length mutants))
+    (exit 0))
+  (define base (or (getenv "FHIRPATH_MUTATION_DIR") (find-system-path 'temp-dir)))
+  (define dir (make-temporary-file "fhirpath-mutation-~a" 'directory base))
+  (define pkg (collection-file-path "eval.rkt" "fhirpath"))
+  (define-values (src _n _d) (split-path pkg))
+  (copy-directory/files src (build-path dir "fhirpath"))
+  (define stale (for/list ([p (in-directory (build-path dir "fhirpath"))]
+                           #:when (and (directory-exists? p) (member (path->string (file-name-from-path p)) '("compiled" ".git"))))
+                  p))
+  (for ([p (in-list stale)] #:when (directory-exists? p)) (delete-directory/files p))
+  (when phase1?
+    (for ([f (in-list phase1-files)])
+      (define text (with-output-to-string
+                     (lambda () (unless (system* (find-executable-path "git") "-C" (path->string src) "show" (format "~a:~a" phase1-commit f))
+                                  (error 'mutation "git could not read ~a at ~a" f phase1-commit)))))
+      (call-with-output-file (build-path dir "fhirpath" f) #:exists 'truncate (lambda (o) (write-string text o)))))
+  (printf "mutation: the package copied to ~a; compiling it\n" dir) (flush-output)
+  (define-values (built? log) (run dir (cons "make" test-files)))
+  (unless built? (display log) (error 'mutation "the unmutated copy does not compile"))
+  (define-values (clean? clean-log) (run dir (cons "test" test-files)))
+  (unless clean? (display clean-log) (error 'mutation "the unmutated copy fails its tests"))
+  (define chosen (if only (filter (lambda (m) (memq (mutant-name m) only)) mutants) mutants))
+  (define results
+    (for/list ([m (in-list chosen)])
+      (define before (apply-mutant! dir m))
+      (define t0 (current-inexact-milliseconds))
+      (define-values (compiled? clog) (run dir (cons "make" test-files)))
+      (define-values (passed? tlog) (if compiled? (run dir (cons "test" test-files)) (values #f "")))
+      (call-with-output-file (build-path dir "fhirpath" (mutant-file m)) #:exists 'truncate (lambda (o) (write-string before o)))
+      (define verdict (cond [(not compiled?) 'stillborn] [passed? 'survived] [else 'killed]))
+      ;; which tests killed it: the files whose run failed
+      (define by (if (eq? verdict 'killed) (failing-files tlog) '()))
+      (printf "  ~a ~a (~a s)~a\n" verdict (mutant-name m) (round (/ (- (current-inexact-milliseconds) t0) 1000))
+              (if (pair? by) (format " — by ~a" (string-join by ", ")) ""))
+      (flush-output)
+      (list m verdict by)))
+  (define (count-of v) (count (lambda (r) (eq? (cadr r) v)) results))
+  ;; behaviour: killed by a test of what programs DO (the differential, generated, totality and
+  ;; trait tests), not only by a module's own checks of the IR's exact shape
+  (define behavioural (count (lambda (r) (and (eq? (cadr r) 'killed) (ormap (lambda (f) (regexp-match? #rx"^tests/" f)) (caddr r)))) results))
+  (printf "mutation: ~a of the killed are killed by a test of behaviour (tests/…), the rest only by a module's own checks of the IR's shape\n" behavioural)
+  (define survivors (for/list ([r (in-list results)] #:when (eq? (cadr r) 'survived)) (car r)))
+  (define shown (filter (lambda (m) (hash-ref equivalent (mutant-name m) #f)) survivors))
+  (printf "mutation: ~a mutants: ~a killed, ~a survived (~a shown equivalent), ~a stillborn; score ~a% (killed of the non-equivalent)\n"
+          (length results) (count-of 'killed) (count-of 'survived) (length shown) (count-of 'stillborn)
+          (let ([d (- (length results) (count-of 'stillborn) (length shown))])
+            (if (zero? d) 100 (round (* 100 (/ (count-of 'killed) d))))))
+  (for ([m (in-list survivors)])
+    (printf "  survived ~a: ~a~a\n" (mutant-name m) (mutant-why m)
+            (let ([w (hash-ref equivalent (mutant-name m) #f)]) (if w (format "\n    EQUIVALENT: ~a" w) "\n    NOT SHOWN EQUIVALENT"))))
+  (unless keep? (delete-directory/files dir)))

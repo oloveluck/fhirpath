@@ -14,7 +14,7 @@
 ;;;   literal            (lit L T)     a decimal keeps its lexeme, a quantity its unit, a temporal its text
 ;;;   $this $index $total (var …)      any other variable: fp.fail, as the walker raises
 ;;;   %name              (ext name)
-;;;   path step          (nav source Step): (step-field k many?) where the focus's type is known
+;;;   path step          (nav source Step): (step-field k many? T) where the focus's type T is known
 ;;;                      and has the element, (step-choice n T keys) where it is a choice element of
 ;;;                      that type, else (step-dyn n)
 ;;;   t[i]               (call fp.op.index t i)          -x, +x  (call fp.op.neg|pos x)
@@ -22,7 +22,8 @@
 ;;;   l and r, l or r    (lazy-call fp.op.and|or l r)    a | b   (call fp.op.union (let () a') (let () b'))
 ;;;                      with a' and b' the operands as eval.rkt's `union-branch` rewrites them
 ;;;   l op r             (call fp.op.<op> l r)
-;;;   f(args) of s       where/select/all/exists(c)/repeat/repeatAll: (each Kind s $this c);
+;;;   f(args) of s       where/select/all/exists(c)/repeat/repeatAll: (each Kind s $this c), a test's
+;;;                      c as (call fp.is-true c) (the truth rule: the language's truth op, fhirpath-dialect);
 ;;;                      sort(keys): (sort s ((key . asc|desc) …)); aggregate(b [, i]):
 ;;;                      (aggregate s $total b i); ofType/is/as(T): (call fp.<f> s (lit T)), T
 ;;;                      the type specifier read now (#f when the argument is none: it raises when it
@@ -138,7 +139,9 @@
     [else
      (match* (name args)
        [((or 'where 'select 'all 'exists) (list c))
-        (values (ir-each (case name [(where) 'filter] [(select) 'map] [else name]) s '$this (per-item c) #f)
+        (define kind (case name [(where) 'filter] [(select) 'map] [else name]))
+        ;; a test's body is a call of the truth operation (the truth rule: fhir/ir/ast)
+        (values (ir-each kind s '$this (if (memq kind test-kinds) (call truth-op (per-item c)) (per-item c)) #f)
                 (and (eq? name 'where) S))]
        [('repeat (list c)) (values (ir-each 'repeat s '$this (unknown c) #f) #f)]
        [('repeatAll (list c)) (values (ir-each 'repeat-all s '$this (unknown c) #f) #f)]
@@ -193,7 +196,7 @@
        f)
      => (lambda (f)
           (define ft (schema-field-ftype f))
-          (values (step-field name (not (eqv? (schema-field-max f) 1)))
+          (values (step-field name (not (eqv? (schema-field-max f) 1)) S)
                   (and (eq? (ftype-tag ft) 'type) (known-type (ftype-type-name ft)))))]
     [(pair? (choice-members-for S name)) (values (step-choice name S (choice-members-for S name)) #f)]
     [else (values (step-dyn name) #f)]))
@@ -224,19 +227,20 @@
         [else 'Any]))
 
 (module+ test
-  (require rackunit (only-in fhir/r5/schemas) (only-in fhir/ir/check verify) (only-in fhir/ir/print ir->sexp)
+  (require rackunit (only-in fhir/r5/schemas) (only-in fhir/ir/check verify) (only-in fhir/ir/schema-check fhir-step-problem) (only-in fhir/ir/print ir->sexp)
            (only-in "../parser/parse.rkt" parse-fhirpath))
   (define (sexp text [type #f]) (match (ir->sexp (lower-program (parse-fhirpath text) type)) [(list 'expr-program _ _ e) e]))
-  (define (ok? text [type #f]) (null? (verify (lower-program (parse-fhirpath text) type) #:addressed? #t)))
+  (define (ok? text [type #f]) (null? (verify (lower-program (parse-fhirpath text) type) #:addressed? #t
+                                              #:dialect fhirpath-dialect #:step-check fhir-step-problem)))
   ;; paths: dynamic without a type, resolved with one (a choice element by its members)
   (check-equal? (sexp "name.given") '(nav (nav (var $focus 0 0) (dyn name)) (dyn given)))
-  (check-equal? (sexp "name.given" 'Patient) '(nav (nav (var $focus 0 0) (field name many)) (field given many)))
-  (check-equal? (sexp "Patient.gender" 'Patient) '(nav (nav (var $focus 0 0) (dyn Patient)) (field gender)))
+  (check-equal? (sexp "name.given" 'Patient) '(nav (nav (var $focus 0 0) (field name many Patient)) (field given many HumanName)))
+  (check-equal? (sexp "Patient.gender" 'Patient) '(nav (nav (var $focus 0 0) (dyn Patient)) (field gender Patient)))
   (check-match (sexp "value" 'Observation) `(nav (var $focus 0 0) (choice value Observation ,(? pair?))))
   ;; loops bind $this; a function's arguments are each in a scope of their own
   (check-equal? (sexp "name.where(use = 'official')" 'Patient)
-                '(each filter (nav (var $focus 0 0) (field name many)) $this
-                       (call fp.op.= (nav (var $focus 1 0) (field use)) (lit "official" (system String)))))
+                '(each filter (nav (var $focus 0 0) (field name many Patient)) $this
+                       (call fp.is-true (call fp.op.= (nav (var $focus 1 0) (field use HumanName)) (lit "official" (system String))))))
   (check-equal? (sexp "substring(1, 2)")
                 '(call fp.substring (var $focus 0 0) (let () (lit 1 (system Integer))) (let () (lit 2 (system Integer)))))
   (check-equal? (sexp "a and b") '(lazy-call fp.op.and (nav (var $focus 0 0) (dyn a)) (nav (var $focus 0 0) (dyn b))))
@@ -246,8 +250,8 @@
   (check-equal? (sexp "1.50 'mg'") '(lit (quantity (decimal "1.50") "mg") (system Quantity)))
   ;; a union's operand rooted at a resource type selects it
   (check-equal? (sexp "Patient.name | Practitioner.name" 'Patient)
-                '(call fp.op.union (let () (nav (call fp.ofType (var $focus 1 0) (lit 'Patient)) (field name many)))
-                       (let () (nav (call fp.ofType (var $focus 1 0) (lit 'Practitioner)) (field name many)))))
+                '(call fp.op.union (let () (nav (call fp.ofType (var $focus 1 0) (lit 'Patient)) (field name many Patient)))
+                       (let () (nav (call fp.ofType (var $focus 1 0) (lit 'Practitioner)) (field name many Practitioner)))))
   ;; what the language refuses raises when it runs
   (check-equal? (sexp "nope(1)") '(call fp.fail (var $focus 0 0) (lit 'semantic) (lit "unknown function nope()" (system String))))
   (check-equal? (sexp "first(1)") '(call fp.fail (var $focus 0 0) (lit 'semantic) (lit "first() arity: got 1 args" (system String))))

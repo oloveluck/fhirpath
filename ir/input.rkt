@@ -54,7 +54,7 @@
 ;; step : Step -> (Coll -> Coll)
 (define (step s)
   (match s
-    [(or (step-dyn name) (step-field name _))
+    [(or (step-dyn name) (step-field name _ _))
      (if step-cache-off? (lambda (coll) (navigate coll name)) (navigator name))]
     [(step-choice name type keys)
      (define other (if step-cache-off? (lambda (coll) (navigate coll name)) (navigator name)))
@@ -80,16 +80,20 @@
   (require rackunit (only-in fhir/r5/schemas) (only-in fhir/model/node fhir))
   (define obs (fhir 'Observation (hasheq 'status "final" 'valueString "x")))
   (define pat (fhir 'Patient (hasheq 'active #t 'deceasedBoolean #f)))
+  ;; a node of another type whose own choice element of the same name holds a member the step's
+  ;; type does not list: navigated by name, not through the step's keys
+  (define ext (fhir 'Extension (hasheq 'url "u" 'valueUri "x")))
   ;; each step navigates as navigate.rkt does, whatever types it meets
   (define (answer f) (with-handlers ([exn:fail? exn-message]) (f)))
-  (for ([s (list (step-dyn 'status) (step-field 'status #f) (step-dyn 'value)
+  (for ([s (list (step-dyn 'status) (step-field 'status #f 'Observation) (step-dyn 'value)
                  (step-choice 'value 'Observation '(valueQuantity valueString)) (step-choice 'deceased 'Patient '(deceasedBoolean))
                  (step-dyn 'Patient) (step-dyn 'Resource))])
     (define nav (step s))
-    (define name (match s [(step-dyn n) n] [(step-field n _) n] [(step-choice n _ _) n]))
-    (for ([coll (list (list obs) (list pat) (list obs pat obs) '() (list "text" 7))])
+    (define name (match s [(step-dyn n) n] [(step-field n _ _) n] [(step-choice n _ _) n]))
+    (for ([coll (list (list obs) (list pat) (list obs pat obs) (list ext) (list obs ext) '() (list "text" 7))])
       (check-equal? (answer (lambda () (nav coll))) (answer (lambda () (navigate coll name))) (format "~s over ~s" s coll))))
   (check-equal? ((step (step-children)) (list obs)) (append-map node-children (list obs)))
+  (check-equal? ((step (step-children)) (list obs pat)) (append (node-children obs) (node-children pat)) "the items' children in order")
   (check-equal? ((step (step-descendants)) (list obs)) (descendants-proc (list obs) '() #f #f))
   (check-equal? (field obs 'status) "final")
   (check-true (absent? (field obs 'subject)))

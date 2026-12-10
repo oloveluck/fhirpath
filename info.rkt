@@ -9,4 +9,4 @@
 (define build-deps '("rackunit-lib" "scribble-lib" "racket-doc"))
 (define scribblings '(("scribblings/fhirpath.scrbl" ())))
 (define raco-commands '(("fhirpath" (submod fhirpath/cli main) "evaluate FHIRPath; run the official FHIRPath and UCUM conformance suites" #f)))
-(define test-omit-paths '("tests/vendor" "tests/inputs" "tests/inputs-r4" "scribblings"))
+(define test-omit-paths '("tests/vendor" "tests/inputs" "tests/inputs-r4" "scribblings" "tests/mutation.rkt"))

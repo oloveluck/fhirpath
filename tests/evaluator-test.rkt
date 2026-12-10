@@ -19,6 +19,7 @@
 (define tests (suite-jobs suite inputs))
 (compare-evaluators "HL7 R4 suite, strict" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'strict)))
 (compare-evaluators "HL7 R4 suite, lenient" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) 'lenient)))
+(check-step-types "HL7 R4 suite" (for/list ([t (in-list tests)]) (list (car t) (cdr t) (hash) #f)))
 (cond
   [(not (and core us-core)) (printf "evaluator-test: the package workloads are skipped (fhir-spec is not installed)\n")]
   [else
@@ -38,10 +39,25 @@
                 (list (cdr j) (car j)))
               (map parse-fhirpath '("hasValue()" "extension.exists()" "$this = $this" "toString().length() > 4"
                                      "id.exists() or iif($this is string, true, {})")))
+   ;; the multi-base expressions whole: a union whose branches are rooted at resource types, the
+   ;; others' branches selecting nothing (the lowering applies `union-branch`; a mutant that drops it
+   ;; was killed by no test of behaviour until these)
+   (compare-evaluators "multi-base search expressions whole over US Core's examples"
+                       (for/list ([j (in-list (union-search-jobs nodes (list core us-core)))])
+                         (list (cdr j) (list (car j)) (hash) #f)))
+   ;; the types the typed lowerings claim, held to the items that reach each step
+   (check-step-types "search parameters over US Core's examples"
+                     (for/list ([j (in-list (search-jobs nodes (list core us-core)))]) (list (cdr j) (list (car j)) (hash) #f)))
+   (check-step-types "multi-base search expressions whole over US Core's examples"
+                     (for/list ([j (in-list (union-search-jobs nodes (list core us-core)))]) (list (cdr j) (list (car j)) (hash) #f)))
    (compare-evaluators "constraints over US Core's examples"
                        (for/list ([j (in-list (constraint-jobs nodes core))])
                          (define root (list (vector-ref j 0))) (define focus (list (vector-ref j 1)))
                          (list (vector-ref j 2) focus (hash "resource" root "rootResource" root "context" focus) 'lenient)))
+   (check-step-types "constraints over US Core's examples"
+                     (for/list ([j (in-list (constraint-jobs nodes core))])
+                       (define root (list (vector-ref j 0))) (define focus (list (vector-ref j 1)))
+                       (list (vector-ref j 2) focus (hash "resource" root "rootResource" root "context" focus) #f)))
    ;; several inputs at once (no one type to seed the static pass): every search branch over every
    ;; example of its type together, and over two examples of different types
    (compare-evaluators "several inputs" #:mostly-values? #f      ; a path rooted at one type over another is an error

@@ -22,7 +22,7 @@
          (only-in "../analyze.rkt" analyze)
          (only-in "../eval.rkt" eval-fhirpath))
 
-(provide examples examples+json search-jobs constraint-jobs suite-jobs)
+(provide examples examples+json search-jobs union-search-jobs constraint-jobs suite-jobs)
 
 (define (entry-json e) (if (pair? e) (cdr e) e))
 (define (parsed text) (with-handlers ([exn:fail? (lambda (_) #f)]) (parse-fhirpath text)))
@@ -108,6 +108,25 @@
 (define (search-jobs nodes packages)
   (define params (search-parameters packages))
   (for*/list ([n (in-list nodes)] [b (in-list (hash-ref params (fhir-type n) '()))]) (cons n b)))
+
+;; union-search-jobs : (listof Node) (listof package) -> (listof (cons Node ast))
+;; every SearchParameter expression that is a union of branches rooted at resource types (FHIR's
+;; way to write one parameter for several bases: `Patient.name | Practitioner.name`), WHOLE, over
+;; each example of one of its bases — the branches rooted at another type select nothing
+;; (analyze.rkt `union-branch`)
+(define (union-search-jobs nodes packages)
+  (define by-type (make-hasheq))
+  (for ([tgz (in-list packages)])
+    (define-values (_m resources _e) (read-package tgz #:select (lambda (name) (regexp-match? #rx"SearchParameter-" name))))
+    (for* ([e (in-list resources)] [r (in-value (entry-json e))]
+           #:when (and (hash? r) (string? (hash-ref r 'expression #f)))
+           [ast (in-value (parsed (hash-ref r 'expression)))]
+           #:when (and ast (> (length (union-branches ast)) 1))
+           [base (in-list (hash-ref r 'base '()))]
+           [type (in-value (string->symbol base))] #:when (type-registered? type)
+           #:when (with-handlers ([exn:fail? (lambda (_) #f)]) (analyze ast type #:strict? #f) #t))
+      (hash-update! by-type type (lambda (as) (if (member ast as) as (cons ast as))) '())))
+  (for*/list ([n (in-list nodes)] [ast (in-list (hash-ref by-type (fhir-type n) '()))]) (cons n ast)))
 
 ;; constraint-jobs : (listof Node) core-package -> (listof (vector root focus ast))
 ;; a constraint's foci are found here, once (the validator has them from its walk)

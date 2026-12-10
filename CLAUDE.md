@@ -753,3 +753,97 @@ differential harness); FHIRPath is the first language through it.
   constant folding, dead branches) each with its differential test; the traits are stated by
   table, not yet checked against each function's behaviour beyond the strict-call? agreement;
   `ir-closure` keeps no named bindings.
+
+## The lowering made correct and safe (2026-12-10; the fhir repository's `docs/core-ir.md`, phase 1b)
+The owner: "I want to iterate on improving the quality of the conversion into the intermediate
+representation using ideas from pl research where appropriate and high value. Focus on correctness
+and safety." An optimizer comes next. This pass is what it will stand on: every fact it may trust
+is CHECKED now. No optimization was written.
+- **The traits are a specification, tested** (`tests/traits-test.rkt`, QuickCheck style; 8 s).
+  For every catalogue entry and every trait it declares, a property over operands drawn from the
+  material (150 items of 60 kinds: FHIR nodes, System values, edge literals) and from the
+  verifier's literal-operand domain: empty propagation (when the other operands are within their
+  cardinality — the foundation now says so: `{} + (1 | 2)` raises), cardinality, the causes of
+  raising (each a predicate; a host error is never one), order-insensitivity, monoids (unit,
+  absorbing, associativity, commutativity, the fold split anywhere), purity. The first run found
+  11,609 violations. Every claim found wrong was NARROWED in `ir/catalogue.rkt` (its tables say
+  which and why): propagation false for 23 functions and for `as`; argument cardinality `one`
+  had been claimed of every argument (wrong for lazy projections and branches, set operations,
+  and six functions that read the first item of several); `=` `!=` `~` `!~` `in` `contains`
+  `union` `&` `and` `or` given their real operand shapes; 18 entries order-sensitive that were
+  not marked so (those that read the first of several items where the specification asks for an
+  error; min max distinct union intersect repeat comparable, which keep the first of equal items
+  `0` and `0.0`; `=` `!=` `&` `t[i]`); min and max not commutative; defineVariable not pure (a new
+  foundation effect, `binds`). The causes are a named table (`causes`). One defect of the engine:
+  `conformsTo('')` crashed the host (`last` of an empty list), fixed in functions.rkt. 0
+  violations at 60 samples a property, and at 600. Ten planted wrong traits each fail it.
+- **The truth rule, explicit** (fhir/ir/ast): a test — an `ir-if`'s, a filter/all/exists body — is
+  `(call fp.is-true c)`, and fp.is-true is called nowhere else. FHIRPath declares it as data
+  (`fhirpath-dialect`: its truth op, and the operands that must be literals: a type test's
+  specifier, fp.fail's kind and message). `fp.is-true` keeps answering a host boolean (a Truth):
+  answering `[true]` would move the coercion into the back end, which the research's rule forbids.
+- **A stronger verifier** (fhir/ir/check): `#:dialect` (the truth rule, literal operands),
+  `#:backend` (every op implemented; `tree-supports?`/`closure-supports?` answer from it),
+  `#:step-check` (fhir/ir/schema-check holds a `step-field` — which now names the type it was
+  resolved against, IR version 2 — and a `step-choice` to the registered schemas, worked out
+  again, not asked of the lowering). ir.rkt's `lowered` verifies every program it makes and
+  refuses one that does not (a fault of the lowering, never of the expression).
+- **The erasure law** (translation validation): the harness's arms `ir-tree-erased` and
+  `ir-closure-erased` lower with no root type. 13 arms, 20,008 jobs, 0 differ.
+- **The types a lowering claims, held to what reaches them** (`check-step-types` in
+  tests/evaluator-harness.rkt). The erasure law shows a wrong type costs no answer TODAY: a
+  step-field navigates by name whatever it meets, a step-choice is guarded by the item's own type.
+  An optimizer that trusts a type would not be so forgiving. So each typed lowering is run by
+  ir-tree with a guard before every resolved step, and every item that reaches a step must be a
+  node of its type or of a type built on it. 0 violations over the R4 and R5 suites, the search
+  parameters, the multi-base expressions, the constraints and the generated expressions (44,873
+  guarded steps in the default run; 60,814 to 61,070 in each one-off run of 40,000). Mutants
+  that type a result wrongly were claimed equivalent at first; this check kills them.
+- **Generated expressions** (`tests/generated-test.rkt`, Csmith style; 5,000 a run, 3 s):
+  well-scoped, mostly well-typed ASTs over US Core's examples (paths from the schemas, steps after
+  calls, every function at its arity, every literal kind and one that is no date, loops, folds,
+  sorts, iif, defineVariable, unions rooted at resource types, operators), printed and parsed back,
+  run on 10 arms with no static pass, lenient and strict, typed and erased programs verified; a
+  difference is shrunk (fhir/ir/harness `shrink`, delta debugging's greedy half: an AST node
+  replaced by a part or a smaller literal, then the resource's elements dropped). Beside them 23
+  written expressions for what generation reaches too seldom ($index in a fold, the error rule
+  behind a short circuit, a step after a call that changes the type). One-off: 120,000 generated
+  over three seeds, 0 differ, 0 unverified.
+- **Errors are compared with their kind**: the harness's outcome is the message and, for a
+  FHIRPath error, its `exn:fp-kind` ('semantic, 'execution). Callers read the kind; a back end
+  that raised the right words with the wrong kind passed before.
+- **Totality** (`tests/lower-test.rkt`): every node kind parser/ast.rkt exports (read from its
+  exports, so a new kind fails here), literal kind, operator and function has its own clause; the
+  9,716 distinct ASTs of tests/corpus.rkt's 112,177 texts, lowered with no type and with three:
+  none raises, all verify, twice the same, the same after fasl. The IR printer has no reader (its
+  text drops what people need not read), so the round trip is fasl's.
+- **Mutation analysis** (`tests/mutation.rkt`, not run by `raco test`; about 40 s a mutant): 45
+  mutants of ir/lower.rkt, tree.rkt, closure.rkt, input.rkt and catalogue.rkt, each applied alone
+  in a copy that shadows the package through PLTCOLLECTS. Before (the tests/ files as phase 1
+  committed them, read with git; this pass's verifier already in ir.rkt): 31 of 45 killed (69%).
+  After: 45 of 45; 41 of them by a test of behaviour under tests/, the other four (an ir-if, a
+  choice step's guard and its fallback, children() of several items) by ir.rkt's and
+  ir/input.rkt's own tests, which run programs. The 14 survivors and what killed each: three that
+  give a result a wrong type (select's, aggregate's initial value's, count()'s) —
+  first written off as equivalent, then killed by the step-type check once the generator wrote
+  steps after calls; an ir-if's branches exchanged (lowering makes no ir-if: ir.rkt now runs
+  one); aggregate's initial value read against the outer focus, a step of the focus reading
+  $this, a literal that raises answering nothing, $index always 0 in a fold, `and` no longer
+  short-circuiting, operands evaluated right to left (generated and written expressions);
+  fp.fail raising every error as 'execution (the error's kind now compared); three of
+  input.rkt's (its own test over an Extension node and two items).
+- **Not done, decided**: source positions (every Loc is still #f). They are possible without
+  changing the AST, by a side table of node identity to span kept by parser/descent.rkt (as
+  fml/located does), which lowering would read. That touches the parser at every construction
+  site, and nothing reads an IR Loc yet (messages must equal the walker's). Write it when a pass
+  needs to place an error.
+- Gates: R5 1044/1044, R4 932/934, UCUM 573/573 under the default, ir-tree and ir-closure;
+  SearchParameters 26 refused of 1,980; sql-on-fhir 1,814, fml 579 and the validator's
+  validate-test 204 pass by default and with ir-closure. Speed (tests/bench.rkt 25, seven
+  alternations, the least µs an evaluation): ir-closure search 0.221, constraints 0.772, suite
+  1.557; the default 0.226, 0.799, 1.665 — level with each other and with phase 1. Tests 2,167 ->
+  3,149 (`raco test -p fhirpath`); the foundation's IR 153.
+- What the optimizer may rely on: the catalogue's traits as tested (and only those); a program
+  that verifies with the dialect, the back end and the step check; a step's type as the type of
+  every item that reaches it; error messages AND kinds as the walker's. Left: positions; the
+  traits test samples the material, it proves nothing for values it never draws.
