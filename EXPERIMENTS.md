@@ -235,3 +235,10 @@ Coding`; `name.Element`; the rules run on ir-closure as well as ir-tree, and a `
 items that hold), two are shown equivalent (the clause keeping a test out of the fold restates the
 closed rule's `list?`; the read-back check never rejects a value FHIRPath computes today — probed
 over every value kind and its edges). 26 killed of 26 non-equivalent: 100%.
+
+## The IR evaluator as the default; the passes without internal contracts (2026-12-10)
+
+| # | Hypothesis | Benchmark | Result | Kept |
+|---|---|---|---|---|
+| 1 | with the passes, ir-closure can be the default: level where the closure compiler is fastest, faster elsewhere | every package's suite and whole commands, best of three | every suite passes once one defect of the fold is fixed (a selector taken for a constant); the R4 suite 516 → 494 ms, the R5 suite 673 → 727 ms (its expressions are each run once), `raco fsh check` on mCODE and US Core's and IPS's examples validated level, a process's start the same | yes (owner's decision) |
+| 2 | a new expression's passes are mostly contract checking between the foundation's IR modules and fhirpath's passes (the effects table is a procedure asked at every node; `map-children` takes one) | the 1,584 distinct (expression, type) pairs of the suites, search parameters and constraints, lowered and optimized once each | the passes 59 → 16 ms (types 13 → 2, fold 21 → 7, scopes 13 → 2, fuse 13 → 2); a sampling profile had 60% of the time in racket/contract's frames | yes (`unchecked` submodules of fhir/ir/effects, passes and address) |

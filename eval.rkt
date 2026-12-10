@@ -15,9 +15,10 @@
 ;;; them identical: compiling never raises (what would raise does so when its closure RUNS, so an
 ;;; unreached branch raises nothing), and nothing is computed ahead that reads the input, the
 ;;; environment or the clock. tests/evaluator-test.rkt compares every result of the two.
-;;; `fp-eval` and `eval-fhirpath` run the compiled evaluator (FHIRPATH_EVALUATOR=tree: the walker).
-;;; FHIRPATH_EVALUATOR=ir-tree|ir-closure runs them through the Core IR instead (ir.rkt: the
-;;; expression lowered, then run by that back end); the four are held equal by tests/evaluator-test.rkt.
+;;; `fp-eval` and `eval-fhirpath` run through the Core IR by default (ir.rkt: the expression lowered,
+;;; optimized by the passes FHIRPATH_IR_PASSES names, then run by ir-closure). FHIRPATH_EVALUATOR=
+;;; compiled runs the closure compiler above, =tree the walker, =ir-tree the IR's reference back end;
+;;; the four are held equal by tests/evaluator-test.rkt.
 
 (require racket/contract racket/match
          (submod "error.rkt" unchecked)
@@ -59,7 +60,7 @@
 ;; evaluator : 'tree | 'compiled | 'ir-tree | 'ir-closure   the evaluator in force in this process
 (define evaluator
   (case (getenv "FHIRPATH_EVALUATOR")
-    [("tree") 'tree] [("ir-tree") 'ir-tree] [("ir-closure") 'ir-closure] [else 'compiled]))
+    [("tree") 'tree] [("compiled") 'compiled] [("ir-tree") 'ir-tree] [else 'ir-closure]))
 (define tree? (eq? evaluator 'tree))
 ;; ir : 'ir-tree | 'ir-closure | #f   the IR back end in force, if one is
 (define ir (and (memq evaluator '(ir-tree ir-closure)) evaluator))

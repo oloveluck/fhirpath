@@ -34,8 +34,8 @@
 ;;; Both passes re-address the program after (a scope was a frame: ir/address).
 
 (require racket/match racket/list
-         fhir/ir/ast fhir/ir/effects
-         (only-in fhir/ir/address address-program)
+         fhir/ir/ast (submod fhir/ir/effects unchecked)
+         (only-in (submod fhir/ir/address unchecked) address-program)
          (only-in "../decimal.rkt" fp-decimal? decimal->string)
          (only-in "../value.rkt" fp-quantity? fp-quantity-value fp-quantity-unit fp-long? fp-long-v)
          (only-in "../temporal-ops.rkt" value->moment moment->string)
@@ -74,7 +74,8 @@
         [(null? (cdr c)) (value->literal (car c))]
         [else #f]))
 
-;; closed? : Expr -> Boolean   no variable and no external anywhere in it
+;; closed? : Expr -> Boolean   no variable, no external and no selector anywhere in it (what it
+;; answers depends on nothing the program is given)
 (define (closed? x)
   (match x
     [(or (? ir-var?) (? ir-ext?)) #f]
@@ -85,7 +86,11 @@
     [(ir-each _ s _ b _) (and (closed? s) (closed? b))]
     [(ir-sort s ks _) (and (closed? s) (andmap (lambda (k) (closed? (car k))) ks))]
     [(ir-aggregate s _ b i _) (and (closed? s) (closed? b) (or (not i) (closed? i)))]
-    [(ir-new _ fs _) (andmap (lambda (f) (closed? (cdr f))) fs)]
+    ;; a selector reads its input as well as its fields: of an empty input it answers nothing, of
+    ;; several it raises (FHIRPath 3.0.0), so it is never closed. Folded as if closed, every
+    ;; `Coding { code: 'c' }` became {} (found when the IR evaluator became the default:
+    ;; tests/fhirpath3-test.rkt; the material and the generator held no selector).
+    [(? ir-new?) #f]
     [_ #t]))
 
 ;; reads-nothing? : Expr -> Boolean   evaluating it reads no node's field: a variable, an external, or

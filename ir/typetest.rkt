@@ -23,8 +23,8 @@
 ;;; A specifier that names no type, a primitive or a System type is left to run.
 
 (require racket/match
-         fhir/ir/ast fhir/ir/effects
-         (only-in fhir/ir/address address-program)
+         fhir/ir/ast (submod fhir/ir/effects unchecked)
+         (only-in (submod fhir/ir/address unchecked) address-program)
          (only-in fhir/model/registry type-registered?)
          (only-in (submod "../types.rkt" unchecked) fhir-ancestors fhir-ancestors-strict primitive-codes)
          (only-in racket/string string-split)

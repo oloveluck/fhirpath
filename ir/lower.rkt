@@ -43,7 +43,7 @@
 
 (require racket/match racket/list
          fhir/ir/ast
-         (only-in fhir/ir/address address-program)
+         (only-in (submod fhir/ir/address unchecked) address-program)
          "../parser/ast.rkt"
          (only-in (submod "../analyze.rkt" unchecked) union-branch)
          (only-in (submod "../functions.rkt" unchecked) fn fn-lazy? function-entry call-problem)

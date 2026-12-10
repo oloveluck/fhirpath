@@ -118,6 +118,8 @@
    ;; ---- ir/fold.rkt -----------------------------------------------------------------------------
    (mutant 'fold-raising "ir/fold.rkt" "(with-handlers ([exn:fail? (lambda (_) 'raised)])" "(with-handlers ([exn:fail? (lambda (_) '())])"
            "a fold that folds a raising operation (to nothing)")
+   (mutant 'fold-selector-closed "ir/fold.rkt" "    [(? ir-new?) #f]" "    [(ir-new _ fs _) (andmap (lambda (f) (closed? (cdr f))) fs)]"
+           "a selector taken as closed, though it reads its input (found when the IR became the default)")
    (mutant 'fold-effects "ir/fold.rkt" "#:when (null? (fx-kinds (of x cx)))" "#:when #t"
            "a node that reads the clock or traces folded")
    (mutant 'fold-closed "ir/fold.rkt" "[(or (? ir-var?) (? ir-ext?)) #f]" "[(? ir-var?) #f]" "an external taken for a constant")

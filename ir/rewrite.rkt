@@ -7,13 +7,13 @@
 ;;;   cx    : Ctx      fhir/ir/effects' context (the program's root, a loop body's item, an operand a
 ;;;                    lazy function evaluates as it chooses)
 ;;;   where : Where    ir/types' (cons Focus This): the focus's type and $this's
-;;; Both are computed from the ORIGINAL node a child belongs to (fhir/ir/passes `map-children` tells
+;;; Both are computed from the ORIGINAL node a child belongs to ((submod fhir/ir/passes unchecked) `map-children` tells
 ;;; the role), by the rules ir/effects and ir/types state — so a pass asks the inference about the
 ;;; place a node stood in before any rewriting.
 
 (require racket/match
-         fhir/ir/ast fhir/ir/effects
-         (only-in fhir/ir/passes map-children)
+         fhir/ir/ast (submod fhir/ir/effects unchecked)
+         (only-in (submod fhir/ir/passes unchecked) map-children)
          (only-in "effects.rkt" lazy-ctx)
          (only-in "types.rkt" child-where))
 

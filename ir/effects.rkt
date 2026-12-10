@@ -1,6 +1,6 @@
 #lang racket/base
 
-;;; ir/effects.rkt — what FHIRPath tells fhir/ir/effects (the effect inference per expression) that the
+;;; ir/effects.rkt — what FHIRPath tells (submod fhir/ir/effects unchecked) (the effect inference per expression) that the
 ;;; IR alone cannot: the Facts.
 ;;;   truth      fp.is-true
 ;;;   var-card   $focus and $this hold one item in a loop's body (each, aggregate, a sort key); at the
@@ -19,10 +19,10 @@
 ;;;              is ever settled: the kinds of values are not inferred
 ;;;   lazy-ctx   and/or evaluate their operands where they stand; a lazy function its subject where it
 ;;;              stands and its arguments where it chooses ('unknown)
-;;; `fhirpath-effects` is the inference with these facts (fhir/ir/effects `make-effects`).
+;;; `fhirpath-effects` is the inference with these facts ((submod fhir/ir/effects unchecked) `make-effects`).
 
 (require racket/match
-         fhir/ir/ast fhir/ir/catalogue fhir/ir/effects
+         fhir/ir/ast fhir/ir/catalogue (submod fhir/ir/effects unchecked)
          (only-in (submod "../navigate.rkt" unchecked) resource-type-name?)
          (only-in (submod "../types.rkt" unchecked) known-type?)
          (only-in "../runtime.rkt" lit->coll)

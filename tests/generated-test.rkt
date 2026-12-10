@@ -181,7 +181,7 @@
                     (and (ctx-loop? c) (ctx-this c)))]
        [else (gen-path c depth)])]
     [else
-     (case (rand 9)
+     (case (rand 10)
        [(0 1 2) (let-values ([(p T) (gen-path c depth)])
                   (if (chance 70) (then-steps (gen-call c depth p T) T) (values p T)))]
        [(3) (let-values ([(s S) (gen c (sub1 depth))]) (then-steps (gen-call c depth s S) S))]
@@ -189,7 +189,29 @@
        [(5) (values (fp-binop 'union (union-operand c depth) (union-operand c depth)) #f)]
        [(6) (values (fp-index (gen-expr c (sub1 depth)) (fp-lit (rand 3))) #f)]
        [(7) (values (if (chance 50) (fp-typeop 'as (gen-expr c (sub1 depth)) (pick type-names)) (fp-unop '- (gen-expr c (sub1 depth)))) #f)]
+       [(8) (gen-selector c depth)]
        [else (values (gen-test c depth) #f)])]))
+
+;; gen-selector : Ctx Natural -> (values ast Type|#f)   an instance selector (FHIRPath 3.0.0): a type,
+;; elements it has (now and then one it lacks, or none), values generated or literal. It reads its
+;; input (of none nothing, of several an error), so it is often put after a step or over a union.
+(define selector-types '(Coding Identifier Period CodeableConcept HumanName code string System.Quantity))
+(define (gen-selector c depth)
+  (define type (pick selector-types))
+  (define names (case type
+                  [(Coding) '(system code display version)] [(Identifier) '(system value use type period)]
+                  [(Period) '(start end)] [(CodeableConcept) '(coding text)] [(HumanName) '(family given use)]
+                  [(code string) '(value)] [else '(value unit)]))
+  (define elements
+    (for/list ([i (in-range (rand 3))])
+      (cons (if (chance 10) 'bogus (pick names))
+            (if (chance 60) (pick literals) (gen-expr c (sub1 depth))))))
+  (define sel (fp-new type (remove-duplicates elements #:key car)))
+  (values (case (rand 4)
+            [(0) (fp-call (fp-invoke #f (pick '(name telecom identifier))) 'select (list sel))]   ; once an item
+            [(1) (fp-call (fp-binop 'union (fp-lit 1) (fp-lit 2)) 'select (list sel))]          ; two items: each
+            [else sel])
+          (and (memq type '(Coding Identifier Period CodeableConcept HumanName)) type)))
 
 ;; ---- the material -----------------------------------------------------------------------------
 (define us-core (spec-package-path "hl7.fhir.us.core.tgz" #:optional? #t))
@@ -293,7 +315,13 @@
     "name.select(given.defineVariable('g').select(%g))" "(1).defineVariable('v') | %v" "iif(true, 1, (1 | 2).single())"
     "{}.ofType(Coding) is Coding" "name.Element" "name.HumanName" "(1 / 3) * name.count()"
     "(1 | 2 | 3).where($this = 2 or $this = 3).first()" "(1 | 2 | 3).where($this = 2 or $this = 3)[0]"
-    "name.where(family.exists() or given.exists()).first()"))
+    "name.where(family.exists() or given.exists()).first()"
+    ;; instance selectors read their input: none, one, several (fold once took them for constants)
+    "Coding { system: 'http://x', code: 'c' }" "Coding { code: 'c' }.code" "{}.select(Coding { code: 'c' })"
+    "(1 | 2).select(Coding { code: 'c' })" "name.select(HumanName { family: 'f' })" "Period {:}"
+    "Coding { code: 'a' | 'b' }" "Coding { bogus: 1 }" "Coding { code: {} }" "code { value: 'final' }"
+    "System.Quantity { value: 5, unit: 'mg' } = 5 'mg'" "(Coding { code: 'c' } | Coding { code: 'd' }).count()"
+    "Coding { code: 'c' }.exists() and false" "name.where(Coding { code: 'c' }.exists()).first()"))
 
 ;; ---- the run ----------------------------------------------------------------------------------
 (module+ test

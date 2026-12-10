@@ -920,5 +920,34 @@ Each relies only on what the correctness pass made checkable, and each was measu
   `raco test fhir/ir` 189.
 - **Measured** (EXPERIMENTS.md has the table): with every pass ir-closure is level with today's
   closure compiler on search and constraints and faster elsewhere (the suite −39%, multi-base search
-  expressions −77%, a where/first or exists over a 920-entry Bundle 2x and 14x). Proposed, not done:
-  ir-closure with the passes as the default evaluator — after the owner weighs fuse's fewer reads.
+  expressions −77%, a where/first or exists over a 920-entry Bundle 2x and 14x). Made the default the
+  same day (below), after the owner weighed fuse's fewer reads.
+
+## The IR evaluator is the default (2026-12-10)
+The owner, having weighed fuse's fewer reads ("I think I don't need the unnecessary warning"): "make
+it the default". `fp-eval`, `eval-fhirpath` and `fhirpath-procedure` run ir-closure with every pass
+unless `FHIRPATH_EVALUATOR` names another (`compiled` the closure compiler, `tree` the walker,
+`ir-tree` the IR's reference back end); eval.rkt's header says so.
+- **What running every package with it found**: one defect, of the fold. An instance selector
+  (`Coding { code: 'c' }`) holds no variable, so `closed?` took it for a constant and folded it
+  against an empty input: every selector answered {} (13 failures in tests/fhirpath3-test.rkt). A
+  selector reads its INPUT (of none nothing, of several an error), so it is never closed (fold.rkt;
+  fhir/ir/ast says so of `ir-new`). Nothing had run the fhirpath suite with the IR as the default,
+  and neither the harness's material (HL7's suites predate 3.0.0) nor the generator held a
+  selector. The generator now writes selectors over none, one and several items (`gen-selector`)
+  and the written list has fourteen; with the bug put back they find 361 differing expressions, and
+  it is a mutant (`fold-selector-closed`, killed). Every package's suite passes with the new
+  default: fhirpath 3,294, vcl 404, fml 579, the foundation 483,992, fhir-tx 130, fhir-validation
+  437, fsh 985, cql 1,146, sql-on-fhir 1,814, fhir-server 121,561, fhir-lsp 82, fhir-mcp 1,545,
+  fhir-api 488, fhir-examples 5,209. The 45 phase-1 mutants re-run after the passes' lowering
+  change: 45 killed.
+- **What a new expression costs** (measured over the 1,584 distinct expression and type pairs of the
+  suites, search parameters and constraints): lowering 3 ms, verifying once 5 ms, the passes 59 ms —
+  two thirds of that contract checking between the foundation's IR modules and the passes (the
+  effects table is a procedure asked at every node, `map-children` takes one: each was wrapped). The
+  foundation's effects, passes and address modules have an `unchecked` submodule, as fhirpath's own
+  modules do, and the passes use it: 59 -> 16 ms. Whole commands, best of three, the closure
+  compiler against the new default: `raco fhirpath --tck r4` 516 / 494 ms, `--tck r5` 673 / 727 ms
+  (nearly every expression run once), `raco fsh check` on mCODE 2,153 / 2,164 ms, US Core's and
+  IPS's examples validated 5.7-6.1 s either way, `raco fml --tck` and `raco sql-on-fhir tck` level;
+  a process's start the same (460-490 ms).

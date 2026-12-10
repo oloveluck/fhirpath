@@ -1,6 +1,6 @@
 #lang racket/base
 
-;;; ir/optimize.rkt — FHIRPath's optimization passes over the Core IR, as DATA (fhir/ir/passes), in the
+;;; ir/optimize.rkt — FHIRPath's optimization passes over the Core IR, as DATA ((submod fhir/ir/passes unchecked)), in the
 ;;; order they run (docs/core-ir.md phase 2; fhirpath's CLAUDE.md, "Optimization passes over the IR"):
 ;;;   types    type tests the program's types decide, and a path's head naming the focus's type
 ;;;            (ir/typetest.rkt)
@@ -9,14 +9,14 @@
 ;;;   scopes   the scopes that define nothing removed (ir/fold.rkt)
 ;;;   fuse     a filter fused with what consumes it; a loop stopped at its absorbing element where its
 ;;;            body is pure (ir/fuse.rkt)
-;;; Every pass asks fhir/ir/effects (FHIRPath's facts: ir/effects.rkt) what it may do; each is
+;;; Every pass asks (submod fhir/ir/effects unchecked) (FHIRPath's facts: ir/effects.rkt) what it may do; each is
 ;;; core -> core, its output re-addressed and verified by ir.rkt.
 ;;; FHIRPATH_IR_PASSES selects them for a process: "all", "none", or names ("fold,fuse"); unset: the
 ;;; default below. `current-ir-passes` is the selection in force (a list of names), so a test can run
 ;;; each arm in one process.
 
 (require racket/list
-         fhir/ir/passes
+         (submod fhir/ir/passes unchecked)
          (only-in "fold.rkt" fold-program scopes-program)
          (only-in "typetest.rkt" typetest-program)
          (only-in "fuse.rkt" fuse-program))

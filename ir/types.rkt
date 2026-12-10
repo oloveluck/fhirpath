@@ -69,7 +69,7 @@
 ;; program-types : Program Symbol|#f -> (Expr -> Symbol | #f)   every node's type where it stands, by
 ;; identity (a node met in two places that disagree: not known)
 (define (program-types p root)
-  (local-require (only-in fhir/ir/passes map-children))
+  (local-require (only-in (submod fhir/ir/passes unchecked) map-children))
   (define table (make-hasheq))
   (define (walk x w)
     (define t (expr-type x w))

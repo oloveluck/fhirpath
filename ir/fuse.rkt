@@ -22,8 +22,8 @@
 ;;; empty, a non-Boolean, several items or an error — and that dropping the purity guard is wrong.
 
 (require racket/match
-         fhir/ir/ast fhir/ir/effects
-         (only-in fhir/ir/address address-program)
+         fhir/ir/ast (submod fhir/ir/effects unchecked)
+         (only-in (submod fhir/ir/address unchecked) address-program)
          "effects.rkt" "rewrite.rkt")
 
 (provide fuse-program)
