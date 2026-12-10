@@ -222,3 +222,6 @@
   (check-true (need-met? '(birthDate _birthDate) (hasheq '_birthDate (hasheq))))
   (check-false (need-met? '(name _name) (hasheq 'id "a")))
   (check-false (need-met? '() (hasheq 'id "a"))))
+
+;; for the IR's catalogue (ir/catalogue.rkt): its traits must agree with what this pass relies on
+(module+ for-ir (provide strict-call?))

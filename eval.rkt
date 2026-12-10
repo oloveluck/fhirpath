@@ -16,23 +16,22 @@
 ;;; unreached branch raises nothing), and nothing is computed ahead that reads the input, the
 ;;; environment or the clock. tests/evaluator-test.rkt compares every result of the two.
 ;;; `fp-eval` and `eval-fhirpath` run the compiled evaluator (FHIRPATH_EVALUATOR=tree: the walker).
+;;; FHIRPATH_EVALUATOR=ir-tree|ir-closure runs them through the Core IR instead (ir.rkt: the
+;;; expression lowered, then run by that back end); the four are held equal by tests/evaluator-test.rkt.
 
 (require racket/contract racket/match
          (submod "error.rkt" unchecked)
          "parser/ast.rkt"
          (submod "environment.rkt" unchecked)
          (only-in (submod "navigate.rkt" unchecked) navigate navigator)
-         (only-in (submod "value.rkt" unchecked) item->system fp-long)
+         (only-in (submod "value.rkt" unchecked) item->system)
          (only-in (submod "operators.rkt" unchecked) apply-binop apply-unary)
-         (only-in (submod "types.rkt" unchecked) item-is? item-of-type? known-type?)
          (only-in (submod "analyze.rkt" unchecked) analyze union-branch)
          (only-in fhir/model/node fhir? fhir-type)
          (only-in fhir/model/registry type-registry-generation)
          (only-in (submod "functions.rkt" unchecked) apply-function function-applier current-unresolved-references)
-         (only-in (submod "decimal.rkt" unchecked) parse-decimal integer->decimal)
-         (only-in (submod "quantity.rkt" unchecked) make-quantity)
-         (only-in (submod "temporal-ops.rkt" unchecked) parse-fp-date parse-fp-datetime parse-fp-time calendar-problem)
-         (only-in "selector.rkt" new-instance))
+         (only-in "runtime.rkt" lit->coll eval-typeop item->system-1 new-instance*)
+         (only-in "ir.rkt" ir-direct))
 
 (provide (contract-out
           [eval-fhirpath (->* (any/c list?) (#:externals hash? #:strict? boolean?) list?)]
@@ -40,6 +39,10 @@
           ;; the two evaluators by name, for the test that holds them equal
           [fp-eval/tree     (-> any/c list? env? list?)]
           [fp-eval/compiled (-> any/c list? env? list?)]
+          ;; through the Core IR, by a back end, with the focus's type when it is known
+          [fp-eval/ir (-> (or/c 'ir-tree 'ir-closure) any/c list? env? (or/c symbol? #f) list?)]
+          ;; fhirpath-procedure by the evaluator named (the test's arms)
+          [fhirpath-procedure/evaluator (-> any/c (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure) procedure?)]
           ;; fhirpath-procedure : ast [check] -> (roots [externals] -> Coll)   an expression made
           ;; ready to run many times: what `eval-fhirpath` does (check 'strict or 'lenient: the
           ;; static pass, then the evaluation) or `fp-eval` over a fresh environment (check #f),
@@ -53,25 +56,37 @@
 (define experiments-off
   (let ([v (getenv "FHIRPATH_EXPERIMENT_OFF")]) (if v (regexp-split #rx"," v) '())))
 (define (experiment-off? name) (and (member name experiments-off) #t))
-(define tree? (equal? (getenv "FHIRPATH_EVALUATOR") "tree"))
+;; evaluator : 'tree | 'compiled | 'ir-tree | 'ir-closure   the evaluator in force in this process
+(define evaluator
+  (case (getenv "FHIRPATH_EVALUATOR")
+    [("tree") 'tree] [("ir-tree") 'ir-tree] [("ir-closure") 'ir-closure] [else 'compiled]))
+(define tree? (eq? evaluator 'tree))
+;; ir : 'ir-tree | 'ir-closure | #f   the IR back end in force, if one is
+(define ir (and (memq evaluator '(ir-tree ir-closure)) evaluator))
 
 (define (eval-fhirpath ast root #:externals [ext (hash)] #:strict? [strict? #t])
   ;; static semantic pass, seeded with the input resource type (when the root is a single node)
-  (when (and (pair? root) (null? (cdr root)) (fhir? (car root)))
-    (analyze ast (fhir-type (car root)) #:strict? strict?))
-  (fp-eval ast root (env root 0 '() (box (hash)) ext root)))
+  (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+  (when type (analyze ast type #:strict? strict?))
+  (define e (env root 0 '() (box (hash)) ext root))
+  (if ir (fp-eval/ir ir ast root e type) (fp-eval ast root e)))
 
 ;; fp-eval : ast Coll Env -> Coll   by the evaluator in force
 (define (fp-eval node coll e)
-  (if tree? (walk node coll e) (fp-eval/compiled node coll e)))
+  (cond [tree? (walk node coll e)]
+        [ir (fp-eval/ir ir node coll e #f)]
+        [else (fp-eval/compiled node coll e)]))
 (define (fp-eval/tree node coll e) (walk node coll e))
 (define (fp-eval/compiled node coll e) ((compile-fp node) coll e))
+;; fp-eval/ir : Symbol ast Coll Env Symbol|#f -> Coll
+(define (fp-eval/ir name node coll e type) ((ir-direct name node type) coll e))
 
 ;; fhirpath-procedure : ast [check] -> (roots [externals] -> Coll)
 ;; The procedure keeps the expression's compiled form and, for the static pass, the verdict for
 ;; the last root type it met (a pair replaced whole), so an expression run over resource after
 ;; resource of one type asks neither again.
-(define (fhirpath-procedure ast [check 'strict])
+(define (fhirpath-procedure ast [check 'strict]) (fhirpath-procedure/evaluator ast check evaluator))
+(define (fhirpath-procedure/evaluator ast check evaluator)
   (define strict? (eq? check 'strict))
   (define checked (cons #f #f))                      ; (type . #t) for the last type that passed
   (define (check! root)
@@ -90,13 +105,36 @@
     (if (eqv? (car c) now)
         (cdr c)
         (let ([f (compile-fp ast)]) (set! compiled (cons now f)) f)))
-  (if tree?
-      (lambda (root [ext no-externals])
-        (check! root)
-        (walk ast root (env root 0 '() (box (hash)) ext root)))
-      (lambda (root [ext no-externals])
-        (check! root)
-        ((run) root (env root 0 '() (box (hash)) ext root)))))
+  ;; through the IR: the back end's entry for the expression lowered for the root's type, kept per
+  ;; type (an expression of a base type, `Resource.id`, meets one resource type after another) for
+  ;; the registry generation they were made in (a pair replaced whole)
+  (define ir-cache (cons -1 (make-hasheq)))
+  (define ir-last (cons #f #f))                      ; (type . entry) of the last type met
+  (define (ir-run name root)
+    (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+    (define now (type-registry-generation))
+    (define last ir-last)
+    (cond
+      [(and (eq? (car last) type) (eqv? (car ir-cache) now) (cdr last))]
+      [else
+       (define c (if (eqv? (car ir-cache) now) ir-cache (let ([c (cons now (make-hasheq))]) (set! ir-cache c) c)))
+       (define d (or (hash-ref (cdr c) type #f)
+                     (let ([d (ir-direct name ast type)]) (hash-set! (cdr c) type d) d)))
+       (set! ir-last (cons type d))
+       d]))
+  (case evaluator
+    [(tree)
+     (lambda (root [ext no-externals])
+       (check! root)
+       (walk ast root (env root 0 '() (box (hash)) ext root)))]
+    [(ir-tree ir-closure)
+     (lambda (root [ext no-externals])
+       (check! root)
+       ((ir-run evaluator root) root (env root 0 '() (box (hash)) ext root)))]
+    [else
+     (lambda (root [ext no-externals])
+       (check! root)
+       ((run) root (env root 0 '() (box (hash)) ext root)))]))
 
 ;; ---- the tree walker (the reference) ----------------------------------------------------------
 (define (walk node coll e)
@@ -128,16 +166,6 @@
     ;; `desc` is said of a sort() key, and only there (sort reads it)
     [(fp-desc _) (fp-error 'semantic "desc qualifies a key of sort(), and only there")]
     [_ (fp-error 'semantic (format "cannot evaluate ~s" node))]))
-
-;; new-instance* : Symbol (listof (cons name (Coll Env -> Coll))) Coll Env -> Coll   an instance
-;; selector over the input, each element's value by its evaluator
-(define (new-instance* type elements coll e)
-  (cond [(null? coll) '()]
-        [(pair? (cdr coll))
-         (fp-error 'execution (format "~a { … } over ~a items: an instance is made from one" type (length coll)))]
-        [else
-         (new-instance type (for/list ([el (in-list elements)])
-                              (cons (car el) ((cdr el) coll (env-clone-vars e)))))]))
 
 ;; ---- the closure compiler ---------------------------------------------------------------------
 ;; A Compiled is (Coll Env -> Coll).
@@ -259,54 +287,6 @@
      (apply-binop 'union (walk (union-branch l) coll (env-clone-vars e))
                   (walk (union-branch r) coll (env-clone-vars e)))]
     [else (apply-binop op (walk l coll e) (walk r coll e))]))
-
-;; is/as as operators: `expr is Type` -> boolean ; `expr as Type` -> filtered
-(define (eval-typeop op coll type)
-  (case op
-    [(is) (cond [(null? coll) '()]
-                [(not (null? (cdr coll))) (fp-error 'execution "is on multiple items")]
-                [(known-type? type) (list (item-is? (car coll) type))]
-                [else (list #f)])]                                  ; unresolvable type -> false
-    [(as) (unless (known-type? type) (fp-error 'semantic (format "unknown type ~a" type)))
-          (filter (lambda (x) (item-of-type? x type)) coll)]))
-
-(define (item->system-1 coll)
-  (cond [(null? coll) 'empty] [(null? (cdr coll)) (item->system (car coll))]
-        [else (fp-error 'execution "expected a singleton index")]))
-
-;; lit->coll : LiteralValue -> Coll   a literal's value. A decimal, a quantity and a temporal are
-;; read from their lexemes once per literal (by identity: the AST is shared), not per evaluation; a
-;; literal that is an error (@1940-02-30) is not remembered and raises each time.
-(define (lit->coll v)
-  (cond
-    [(eq? v 'empty) '()]
-    [(or (exact-integer? v) (boolean? v) (string? v)) (list v)]
-    [(long-lit? v) (list (fp-long (string->number (long-lit-digits v))))]
-    [(hash-ref literal-values v #f) => values]
-    [else (define coll (read-literal v))
-          (hash-set! literal-values v coll)
-          coll]))
-(define literal-values (make-weak-hasheq))
-
-;; read-literal : dec-lit | qty-lit | date-lit | datetime-lit | time-lit | Any -> Coll
-(define (read-literal v)
-  (cond
-    [(dec-lit? v) (list (parse-decimal (dec-lit-lexeme v)))]
-    [(qty-lit? v) (list (make-quantity (num->dec (qty-lit-number v)) (qty-lit-unit v)))]
-    [(date-lit? v) (calendar-checked (parse-fp-date (date-lit-str v)) (date-lit-str v))]
-    [(datetime-lit? v) (calendar-checked (parse-fp-datetime (datetime-lit-str v)) (datetime-lit-str v))]
-    [(time-lit? v) (let ([m (parse-fp-time (time-lit-str v))]) (if m (list m) '()))]
-    [else (list v)]))
-
-;; calendar-checked : moment|#f string -> (listof moment)   a literal naming a day its month lacks
-;; (@1940-02-30) is an error, not an empty collection
-(define (calendar-checked m text)
-  (cond [(calendar-problem m)
-         => (lambda (why) (fp-error 'semantic (format "@~a names no day: ~a" text why)))]
-        [m (list m)]
-        [else '()]))
-
-(define (num->dec n) (if (dec-lit? n) (parse-decimal (dec-lit-lexeme n)) (integer->decimal n)))
 
 (module+ test
   (require rackunit (only-in fhir/r5/schemas)

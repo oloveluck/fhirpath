@@ -22,7 +22,8 @@ FHIR R4, each the way a consumer runs it:
 A round runs a workload twenty times (one pass is a few milliseconds, too short to time on a
 machine with neighbours) and every round's outcomes are summed into a checksum that must equal the
 first round's, so a change that is fast and wrong fails the run. Arms are switched in ONE build:
-`FHIRPATH_EVALUATOR=tree` (the tree walker), `FHIRPATH_EXPERIMENT_OFF=PROCEDURE` (the bench calls
+`FHIRPATH_EVALUATOR=tree` (the tree walker; `=ir-tree` and `=ir-closure` the Core IR's back ends,
+ir.rkt), `FHIRPATH_EXPERIMENT_OFF=PROCEDURE` (the bench calls
 the old entry points, `fp-eval` over a `make-env` and `eval-fhirpath`), `…=STEP_CACHE`.
 This machine's run-to-run spread is ±10–15%; the figures below are from two alternating rounds of
 all four arms and a difference under ~10% is not one this machine can show.

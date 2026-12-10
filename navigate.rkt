@@ -34,6 +34,8 @@
   [resource-type-name? (-> symbol? boolean?)]))    ; a registered resource type's name
 ;; In-package callers require (submod "navigate.rkt" unchecked): the same names without their
 ;; contracts (the contracts are for callers outside the package).
+;; The IR's input protocol (ir/input.rkt) reads a node's fields as navigation does:
+(module+ unchecked (provide field-values no-field listify))
 
 (define (navigate coll name)
   (append-map (lambda (item) (navigate-one item name)) coll))

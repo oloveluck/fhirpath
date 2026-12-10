@@ -19,7 +19,8 @@
 ;;; An outcome is a result's length or an error; each round's outcomes are summed into a checksum
 ;;; and every round must give the first round's, so a change that is fast and wrong fails the run.
 ;;;
-;;;   racket tests/bench.rkt [rounds]        (default 7; the median round is reported)
+;;;   racket tests/bench.rkt [rounds]        (default 7; the median round and the least are reported)
+;;; FHIRPATH_EVALUATOR=ir-closure (or ir-tree) runs them through the Core IR (ir.rkt).
 
 (require racket/list
          (only-in fhir/r4/schemas)
@@ -107,6 +108,8 @@
            (unless (= sum first-sum) (error 'bench "~a: a round answered ~a, the first ~a" (car w) sum first-sum))
            t))
        (define median (list-ref (sort times <) (quotient rounds 2)))
-       (printf "~a: ~a evaluations, median ~a ms, ~a µs each (checksum ~a)\n"
+       (define least (apply min times))
+       (printf "~a: ~a evaluations, median ~a ms, ~a µs each; least ~a µs each (checksum ~a)\n"
                (car w) (cadr w) (real->decimal-string median 1)
-               (real->decimal-string (/ (* 1000 median) (max 1 (cadr w))) 2) first-sum))]))
+               (real->decimal-string (/ (* 1000 median) (max 1 (cadr w))) 2)
+               (real->decimal-string (/ (* 1000 least) (max 1 (cadr w))) 3) first-sum))]))

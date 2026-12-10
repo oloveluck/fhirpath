@@ -482,7 +482,8 @@ research log (hypothesis, benchmark, result, kept or not — as cql's); in short
   is the tree walker and the reference; `compile-fp`/`compile-node` is the same recursion with each
   clause answering a `(coll env -> coll)` closure, kept per AST node in an ephemeron table that is
   emptied when `type-registry-generation` moves. `fp-eval` runs the compiled form
-  (`FHIRPATH_EVALUATOR=tree` for a process). Literals are computed ahead unless computing one
+  (`FHIRPATH_EVALUATOR=tree` for a process; `=ir-tree` and `=ir-closure` run every entry through
+  the Core IR's back ends instead: "FHIRPath through the Core IR", below). Literals are computed ahead unless computing one
   raises; a call's function and arity are found once (`function-applier` in functions.rkt; an
   invalid call still raises when it RUNS); `union-branch` is applied when a union is compiled.
 - **`fhirpath-procedure : ast ['strict|'lenient|#f] -> (roots [externals] -> items)`** is the
@@ -688,3 +689,67 @@ fml's `--tck` (every floor of its CLAUDE.md), sql-on-fhir 144/144, fhir-validati
 validation (330 clean) and IG FHIRPath (6,082 invariant checks, 2 dom-3 errors; 1,330 search),
 fsh's reference-notes test. Left: a diagnostic costs more than a parse (the corpus's time is
 refusals); the surrogate class stays (a Racket string has no half of a pair).
+
+## FHIRPath through the Core IR (2026-12-10; the fhir repository's `docs/core-ir.md`, phases 0 and 1)
+The owner: the languages should compile, not only be interpreted, with a back end that can be
+swapped. The foundation now holds the IR (`fhir/ir/*`: the level `core`, its verifier, a slot pass,
+the catalogue of operations with traits, the back-end interface, an Input protocol, fasl, the
+differential harness); FHIRPath is the first language through it.
+- **`ir/lower.rkt`**: the AST to `core`, then `fhir/ir/address`. An expression is an
+  expr-program over FHIRPath's four registers (`$focus`, `$this`, `$index`, `$total`); a path
+  step is `(step-field k many?)` or `(step-choice n T keys)` where the focus's type is known (the
+  root's, carried through steps, ofType/as, the subject-keeping functions and into loop bodies),
+  else `(step-dyn n)`; where/select/all/exists(c)/repeat/repeatAll are `ir-each` forms binding
+  `$this`; sort and aggregate their forms; iif/coalesce/defineVariable/trace/and/or lazy calls;
+  an eager function `(call fp.<f> s (let () arg) …)` (each argument a scope of its own); a `|`
+  operand rewritten by `union-branch`; a type specifier read once into a literal (ofType/is/as
+  take it as `(lit T)`, #f when the argument is none); a call the language refuses (no such
+  function, a wrong arity, an unknown variable, `desc` outside sort) `(call fp.fail s kind msg)`,
+  so it raises when and as the evaluators do. Lowering never raises. The AST carries no
+  positions, so every Loc is #f.
+- **`ir/catalogue.rkt`**: an entry per function (124, `fp.<name>`, operands subject first: arity
+  min+1..max+1), per binary operator (21, `fp.op.<op>`; and/or lazy, implies eager as the
+  evaluators have it), and `fp.op.neg/pos/index/is/as`, `fp.is-true` (the truth test every loop
+  and `if` asks: no host boolean), `fp.fail`. Traits (propagation, cardinality, causes of raising,
+  order, monoids) are tables; a test holds them to needs.rkt's `strict-call?` (its 14 functions
+  all propagate an empty subject; the traits say so of 98). Implementations: functions.rkt's own
+  procedures, the same for both back ends — eager `(Env Coll …) -> Coll`, lazy `(operands focus
+  env ev) -> Coll` with `ev` the back end's evaluator (a node or a closure, opaque to them).
+  functions.rkt's type functions read their type through cores (`of-type-core` …) and `sort`'s
+  keys through `keys-cmp/dirs`; nothing an implementation sees is a FHIRPath AST.
+- **`ir/tree.rkt`** (`ir-tree`, the reference: a match per form) and **`ir/closure.rkt`**
+  (`ir-closure`: the same recursion staged — every clause does the program's work when compiling,
+  the closure only the data's; kept per IR node, emptied when the registry moves; a variable
+  compiled to its register, no name lookup; a named `let` is not supported there and runs on
+  ir-tree). `ir/input.rkt` is the `fhir-node` Input protocol (steps made once per Step: navigate's
+  `navigator`; a choice step guarded by the node's type, else the dynamic step). `runtime.rkt`
+  holds what all four evaluators share (literals, the type operators, the indexer, selectors:
+  moved out of eval.rkt unchanged). `ir.rkt` caches a lowered program per AST and type, and a
+  back end's direct entry per program; registers both back ends (ir-tree the reference).
+- **eval.rkt**: `FHIRPATH_EVALUATOR=ir-tree|ir-closure` routes `fp-eval` (type unknown),
+  `eval-fhirpath` and `fhirpath-procedure` (the root's type) through ir.rkt; a procedure keeps its
+  entry per root type (a single slot over a hash: an expression of a base type meets many types).
+  `fp-eval/ir` and `fhirpath-procedure/evaluator` are exported for the tests. The default is the
+  closure compiler, unchanged.
+- **Held**: `tests/evaluator-test.rkt` and `-r5-test.rkt` run 11 arms through `fhir/ir/harness`
+  (tree compiled procedure procedure-again eval-fhirpath ir-tree ir-closure ir-tree-procedure
+  ir-closure-procedure ir-closure-procedure-again ir-closure-sink, the last through
+  fhir/ir/backend's generic route), every lowered program verified `#:addressed? #t`: 17,727
+  jobs, 0 differ. HL7's suites under each IR back end: R5 1044/1044, R4 932/934, UCUM 573/573.
+  where's ternary partition (`check-tlp`: X.where(p), X.where(p.not()), X.where(p.empty()) hold
+  X's items once each, in order) over a third of the search collections, five tests, three
+  evaluators: 52,065 hold. A planted slip (ir-closure's filter keeping what the test rejects)
+  put 1,916 (case, arm) differences in the harness and took R5 to 1036/1044 under ir-closure.
+  sql-on-fhir (1,814), fml (579) and the validator's validate-test (204) pass under
+  `FHIRPATH_EVALUATOR=ir-closure` as by default.
+- **Measured** (`tests/bench.rkt`, which now prints the least round too; 25 rounds, five
+  alternations; least µs an evaluation): search compiled 0.211, ir-closure 0.221, ir-tree 0.269;
+  constraints 0.745, 0.745, 1.198; suite 1.557, 1.504, 2.041. In one process, alternating six
+  times, the search workload 1.72 against 1.70 ms a pass. The first cut was 25% slower on search:
+  each call looked its entry up by type through ir.rkt's tables (a per-procedure slot fixed it).
+- Floors unchanged: R5 1044/1044, R4 932/934, UCUM 573/573, SearchParameters 26 refused; tests
+  1,655 -> 2,167.
+- Left for phase 2: the passes (types, choice resolution beyond the root's type, Needs as a pass,
+  constant folding, dead branches) each with its differential test; the traits are stated by
+  table, not yet checked against each function's behaviour beyond the strict-call? agreement;
+  `ir-closure` keeps no named bindings.

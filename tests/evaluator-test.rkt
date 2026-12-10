@@ -8,6 +8,7 @@
 (require racket/runtime-path
          (only-in fhir/r4/schemas)
          (only-in fhir/spec-package spec-package-path)
+         (only-in "../parser/parse.rkt" parse-fhirpath)
          "material.rkt" "evaluator-harness.rkt")
 
 (define-runtime-path suite "vendor/tests-fhir-r4.xml")
@@ -31,6 +32,12 @@
    (compare-evaluators "search parameters over US Core's examples"
                        (for/list ([j (in-list (search-jobs nodes (list core us-core)))])
                          (list (cdr j) (list (car j)) (hash) #f)))
+   ;; where's three-valued partition, over the search branches' collections (a third of them)
+   (check-tlp "search parameters over US Core's examples"
+              (for/list ([j (in-list (search-jobs nodes (list core us-core)))] [k (in-naturals)] #:when (zero? (modulo k 3)))
+                (list (cdr j) (car j)))
+              (map parse-fhirpath '("hasValue()" "extension.exists()" "$this = $this" "toString().length() > 4"
+                                     "id.exists() or iif($this is string, true, {})")))
    (compare-evaluators "constraints over US Core's examples"
                        (for/list ([j (in-list (constraint-jobs nodes core))])
                          (define root (list (vector-ref j 0))) (define focus (list (vector-ref j 1)))

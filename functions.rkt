@@ -57,12 +57,31 @@
           [function-applier (-> symbol? (listof any/c) procedure? procedure?)]))
 ;; In-package callers require (submod "functions.rkt" unchecked): the same names without their
 ;; contracts (the contracts are for callers outside the package).
+;; The IR (ir/*.rkt) reads the catalogue and the pieces its back ends share with the evaluators:
+(module+ unchecked
+  (provide (struct-out fn) function-entry function-names call-problem
+           as-sys proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs
+           of-type-core is-core as-core))
 
 ;; ---- dispatch -------------------------------------------------------------------------------
 (struct fn (proc lazy? min max) #:transparent)
 
 ;; function-known? : Symbol -> Boolean   is there a function of this name?
 (define (function-known? name) (and (hash-ref TABLE name #f) #t))
+;; function-entry : Symbol -> Fn | #f
+(define (function-entry name) (hash-ref TABLE name #f))
+;; function-names : -> (listof Symbol)   every function of the catalogue, sorted
+(define (function-names) (sort (hash-keys TABLE) symbol<?))
+
+;; call-problem : Symbol Nat -> String | #f   the semantic error a call of this name with n
+;; arguments raises (apply-function's words, without "fhirpath: "), or #f when it is a call
+(define (call-problem name n)
+  (define f (hash-ref TABLE name #f))
+  (cond [(not f) (cond [(hash-ref not-implemented name #f)
+                        => (lambda (why) (format "~a() is not implemented here: ~a" name why))]
+                       [else (format "unknown function ~a()" name)])]
+        [(or (< n (fn-min f)) (> n (fn-max f))) (format "~a() arity: got ~a args" name n)]
+        [else #f]))
 
 ;; apply-function : Symbol Coll (listof ast) Env Evaluator Coll -> Coll
 ;; call the named function on `subject`: check the arity, then hand a lazy function the ASTs and an
@@ -201,11 +220,15 @@
 (define (contained-id r) (and (fhir? r) (string-of (fhir-ref r 'id #f))))
 
 ;; ---- type specifiers and rendering ----------------------------------------------------------
-;; typ : ast -> Symbol   a type-specifier AST, validated to be a real type (else a semantic error)
-(define (typ a)
-  (define t (ast->type a))
+;; checked-type : Symbol|#f -> Symbol   a type specifier read from an argument (#f: it was none),
+;; validated to be a real type (else a semantic error)
+(define (checked-type t)
+  (unless t (fp-error 'semantic "expected a type specifier"))
   (unless (known-type? t) (fp-error 'semantic (format "unknown type ~a" t)))
   t)
+
+;; ast->type/maybe : ast -> Symbol | #f   ast->type, #f where it raises
+(define (ast->type/maybe a) (with-handlers ([exn:fp? (lambda (_) #f)]) (ast->type a)))
 
 ;; ast->type : ast -> Symbol   a type-specifier AST (Quantity, System.Decimal, …)
 (define (ast->type a)
@@ -385,17 +408,22 @@
 (def! 'descendants (lambda (s a e ev) (let loop ([xs (append-map node-children s)] [acc '()])
                                         (if (null? xs) (reverse acc)
                                             (loop (append (node-children (car xs)) (cdr xs)) (cons (car xs) acc))))))
-(def! 'ofType #:lazy? #t #:min 1 #:max 1 (lambda (s a e ev) (let ([t (typ (car a))]) (filter (lambda (x) (item-of-type? x t)) s))))
-(def! 'is     #:lazy? #t #:min 1 #:max 1
-      (lambda (s a e ev)
-        (define t (ast->type (car a))) (define x (sing s))
-        (cond [(eq? x 'empty) '()]
-              [(known-type? t) (list (item-is? x t))]
-              [else (list #f)])))    ; unresolvable type -> false (not an error)
-(def! 'as     #:lazy? #t #:min 1 #:max 1
-      (lambda (s a e ev)
-        (when (> (length s) 1) (fp-error 'execution "as() requires a singleton input"))
-        (let ([t (typ (car a))]) (filter (lambda (x) (item-of-type? x t)) s))))
+;; the type functions read their argument as a type specifier, not a value: the IR's lowering
+;; reads it once (a Symbol, or #f when the argument is no type specifier) and calls the cores
+(def! 'ofType #:lazy? #t #:min 1 #:max 1 (lambda (s a e ev) (of-type-core s (ast->type/maybe (car a)))))
+(def! 'is     #:lazy? #t #:min 1 #:max 1 (lambda (s a e ev) (is-core s (ast->type/maybe (car a)))))
+(def! 'as     #:lazy? #t #:min 1 #:max 1 (lambda (s a e ev) (as-core s (ast->type/maybe (car a)))))
+;; of-type-core / is-core / as-core : Coll Symbol|#f -> Coll   ofType(t), is(t), as(t)
+(define (of-type-core s t*) (let ([t (checked-type t*)]) (filter (lambda (x) (item-of-type? x t)) s)))
+(define (is-core s t)
+  (unless t (fp-error 'semantic "expected a type specifier"))
+  (define x (sing s))
+  (cond [(eq? x 'empty) '()]
+        [(known-type? t) (list (item-is? x t))]
+        [else (list #f)]))    ; unresolvable type -> false (not an error)
+(define (as-core s t*)
+  (when (> (length s) 1) (fp-error 'execution "as() requires a singleton input"))
+  (let ([t (checked-type t*)]) (filter (lambda (x) (item-of-type? x t)) s)))
 (def! 'type   (lambda (s a e ev) (map (lambda (x) (let-values ([(ns nm) (type-info-of x)])
                                                     (make-typeinfo ns nm))) s)))
 (def! 'trace  #:lazy? #t #:min 1 #:max 2 (lambda (s a e ev) s))  ; no-op passthrough
@@ -937,14 +965,22 @@
         [else 0]))
 ;; keys-cmp : (listof ast) Item Item Env Evaluator -> -1 | 0 | 1
 ;; the order of x and y under the sort keys in turn (`-key` descends; an empty key sorts first)
-(define (keys-cmp keys x y e ev)
+(define (keys-cmp keys x y e ev) (keys-cmp/dirs (map key-direction keys) x y e ev))
+;; key-direction : ast -> (cons ast Boolean)   a sort key's expression and whether it descends:
+;; `key desc` (3.0.0), or the older `-key`
+(define (key-direction k)
+  (cond [(fp-desc? k) (cons (fp-desc-key k) #t)]
+        [(and (fp-unop? k) (eq? (fp-unop-op k) '-)) (cons (fp-unop-operand k) #t)]
+        [else (cons k #f)]))
+;; keys-cmp/dirs : (listof (cons Key Boolean)) Item Item Env Evaluator -> -1 | 0 | 1
+;; keys-cmp over keys whose direction is read already (the IR's sort form); a Key is whatever
+;; the evaluator runs
+(define (keys-cmp/dirs keys x y e ev)
   (let loop ([ks keys])
     (cond [(null? ks) 0]
           [else
-           (define k (car ks))
-           ;; `key desc` (3.0.0), or the older `-key`
-           (define desc? (or (fp-desc? k) (and (fp-unop? k) (eq? (fp-unop-op k) '-))))
-           (define inner (cond [(fp-desc? k) (fp-desc-key k)] [desc? (fp-unop-operand k)] [else k]))
+           (define desc? (cdar ks))
+           (define inner (caar ks))
            (define kx (ev inner (list x) (env-with-item e x 0)))
            (define ky (ev inner (list y) (env-with-item e y 0)))
            ;; empty keys always sort first (not affected by ascending/descending)
