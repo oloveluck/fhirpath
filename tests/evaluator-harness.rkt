@@ -82,7 +82,9 @@
 ;; ir-tier: the program's entry under ir.rkt's tier (FHIRPATH_TIER), the closures for one evaluation
 ;; and its machine code from the second on: three evaluations, which must answer alike
 (define chez-arms '(ir-chez ir-chez-procedure ir-chez-erased ir-chez-split ir-tier))
-(define arms (append '(tree compiled procedure procedure-again eval-fhirpath
+;; tiered: the default — a procedure under the tier with a budget of one visit, asked three times:
+;; the walker's answer, then the Core IR's (every pass), each the same
+(define arms (append '(tree compiled procedure procedure-again eval-fhirpath tiered
                        ir-tree ir-closure ir-tree-procedure ir-closure-procedure ir-closure-procedure-again ir-closure-sink
                        ir-tree-erased ir-closure-erased)
                      chez-arms opt-arms))
@@ -119,7 +121,8 @@
 ;; run-arm : Arm Job -> Outcome   one job by one arm; a Job is (list ast roots externals check).
 ;; The IR's arms that are not optimization arms run the programs as lowered (no pass), whatever
 ;; FHIRPATH_IR_PASSES says
-(define (run-arm arm j) (parameterize ([current-ir-passes '()]) (run-arm* arm j)))
+(define (run-arm arm j)
+  (if (eq? arm 'tiered) (run-arm* arm j) (parameterize ([current-ir-passes '()]) (run-arm* arm j))))
 (define (run-arm* arm j)
   (define ast (car j)) (define roots (cadr j)) (define ext (caddr j)) (define check (cadddr j))
   (define (statically!)
@@ -132,6 +135,14 @@
      (if check
          (outcome (lambda () (eval-fhirpath ast roots #:externals ext #:strict? (eq? check 'strict))))
          (reference ast roots ext check))]
+    [(tiered)
+     (define p (hash-ref! procedures (list ast check 'tiered)
+                          (lambda () (fhirpath-procedure/evaluator ast check 'tiered #:compile-after 1))))
+     (define (once) (outcome (lambda () (p roots ext))))
+     (define outcomes (list (once) (once) (once)))
+     (if (and (equal? (car outcomes) (cadr outcomes)) (equal? (cadr outcomes) (caddr outcomes)))
+         (car outcomes)
+         (list 'value (cons 'the-tier-answers-differ outcomes)))]
     [(ir-tree ir-closure ir-chez)
      (outcome (lambda () (statically!) (fp-eval/ir arm ast roots (make-env roots #:externals ext) (root-type roots))))]
     [(ir-chez-erased)

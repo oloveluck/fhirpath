@@ -15,15 +15,22 @@
 ;;; them identical: compiling never raises (what would raise does so when its closure RUNS, so an
 ;;; unreached branch raises nothing), and nothing is computed ahead that reads the input, the
 ;;; environment or the clock. tests/evaluator-test.rkt compares every result of the two.
-;;; `fp-eval` and `eval-fhirpath` run through the Core IR by default (ir.rkt: the expression lowered,
-;;; optimized by the passes FHIRPATH_IR_PASSES names, then run by ir-closure). FHIRPATH_EVALUATOR=
-;;; compiled runs the closure compiler above, =tree the walker, =ir-tree the IR's reference back end,
-;;; =ir-chez the IR's code generator (ir/chez.rkt: machine code for every program); all are held
-;;; equal by tests/evaluator-test.rkt. FHIRPATH_TIER=n keeps the default and has a program that
+;;; By default an expression is TIERED: the walker runs it until it has done `compile-after` nodes'
+;;; worth of work, and from then on the Core IR does (ir.rkt: the expression lowered, optimized by
+;;; the passes FHIRPATH_IR_PASSES names, then run by ir-closure). Preparing an expression costs 18 to
+;;; 100 µs and saves 0.2 to 0.4 µs an evaluation of a short one, so one run once, or a dozen times,
+;;; is cheapest walked; a loop over hundreds of items has spent the budget by the end of its first
+;;; evaluation. The count is of work done, not of time: the same calls take the same tier in every
+;;; run. ir.rkt and what it brings are loaded when an expression is first prepared.
+;;; FHIRPATH_COMPILE_AFTER=n sets the budget (0: every expression prepared at once).
+;;; FHIRPATH_EVALUATOR=ir-closure runs everything through the IR at once, =compiled the closure
+;;; compiler above, =tree the walker, =ir-tree the IR's reference back end, =ir-chez the IR's code
+;;; generator (ir/chez.rkt: machine code for every program); all are held equal by
+;;; tests/evaluator-test.rkt. FHIRPATH_TIER=n keeps the default and has a program that
 ;;; holds a loop compiled to machine code at its n-th evaluation (ir.rkt; off unless set: a
 ;;; program costs about 5 ms to compile and a loop gains a few nanoseconds an item).
 
-(require racket/contract racket/match
+(require racket/contract racket/match racket/runtime-path (for-syntax racket/base)
          (submod "error.rkt" unchecked)
          "parser/ast.rkt"
          (submod "environment.rkt" unchecked)
@@ -34,8 +41,26 @@
          (only-in fhir/model/node fhir? fhir-type)
          (only-in (submod fhir/model/registry unchecked) type-registry-generation)
          (only-in (submod "functions.rkt" unchecked) apply-function function-applier current-unresolved-references)
-         (only-in "runtime.rkt" lit->coll eval-typeop item->system-1 new-instance*)
-         (only-in "ir.rkt" ir-direct group-directs))
+         (only-in "runtime.rkt" lit->coll eval-typeop item->system-1 new-instance*))
+
+;; ir.rkt, loaded when an expression is first prepared (a process that walks every expression it
+;; meets never loads the lowering, the passes, the verifier or a back end), in this module's own
+;; namespace whatever namespace the caller is in; a runtime module path, so a standalone build
+;; carries it
+(define-runtime-module-path-index ir-module "ir.rkt")
+(define (from-ir name)
+  (parameterize ([current-namespace (variable-reference->empty-namespace (#%variable-reference))])
+    (dynamic-require ir-module name)))
+(define ir-direct* #f)
+(define group-directs* #f)
+;; ir-direct : Symbol ast Symbol|#f -> Direct
+(define (ir-direct name ast type)
+  (unless ir-direct* (set! ir-direct* (from-ir 'ir-direct)))
+  (ir-direct* name ast type))
+;; group-directs : Symbol (listof ast) Symbol|#f -> (values (listof Direct) (listof Symbol))
+(define (group-directs name asts type)
+  (unless group-directs* (set! group-directs* (from-ir 'group-directs)))
+  (group-directs* name asts type))
 
 (provide (contract-out
           [eval-fhirpath (->* (any/c list?) (#:externals hash? #:strict? boolean?) list?)]
@@ -46,7 +71,10 @@
           ;; through the Core IR, by a back end, with the focus's type when it is known
           [fp-eval/ir (-> (or/c 'ir-tree 'ir-closure 'ir-chez) any/c list? env? (or/c symbol? #f) list?)]
           ;; fhirpath-procedure by the evaluator named (the test's arms)
-          [fhirpath-procedure/evaluator (-> any/c (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez) procedure?)]
+          [fhirpath-procedure/evaluator (->* (any/c (or/c 'strict 'lenient #f) (or/c 'tiered 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez))
+                                             (#:compile-after exact-nonnegative-integer?) procedure?)]
+          ;; the work an expression is walked for before it is prepared, in walker nodes
+          [compile-after exact-nonnegative-integer?]
           ;; fhirpath-procedure : ast [check] -> (roots [externals] -> Coll)   an expression made
           ;; ready to run many times: what `eval-fhirpath` does (check 'strict or 'lenient: the
           ;; static pass, then the evaluation) or `fp-eval` over a fresh environment (check #f),
@@ -58,7 +86,7 @@
           ;; answers (a Coll), or the exn:fail it raises; `only` (a vector of booleans) runs those
           ;; marked, the others answer #f
           [fhirpath-procedures (->* ((listof any/c)) ((or/c 'strict 'lenient #f)) procedure?)]
-          [fhirpath-procedures/evaluator (-> (listof any/c) (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez) procedure?)]
+          [fhirpath-procedures/evaluator (-> (listof any/c) (or/c 'strict 'lenient #f) (or/c 'tiered 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez) procedure?)]
           ;; resolve()'s misses, for a caller that must tell "false" from "cannot be decided"
           [current-unresolved-references (parameter/c (or/c #f box?))]))
 
@@ -68,11 +96,51 @@
   (let ([v (getenv "FHIRPATH_EXPERIMENT_OFF")]) (if v (regexp-split #rx"," v) '())))
 (define (experiment-off? name) (and (member name experiments-off) #t))
 (define lean-entry-off? (experiment-off? "LEAN_ENTRY"))
-;; evaluator : 'tree | 'compiled | 'ir-tree | 'ir-closure | 'ir-chez   the evaluator in force in this process
+;; evaluator : 'tiered | 'tree | 'compiled | 'ir-tree | 'ir-closure | 'ir-chez   the evaluator in
+;; force in this process
 (define evaluator
   (case (getenv "FHIRPATH_EVALUATOR")
-    [("tree") 'tree] [("compiled") 'compiled] [("ir-tree") 'ir-tree] [("ir-chez") 'ir-chez] [else 'ir-closure]))
+    [("tree") 'tree] [("compiled") 'compiled] [("ir-tree") 'ir-tree] [("ir-closure") 'ir-closure]
+    [("ir-chez") 'ir-chez] [else 'tiered]))
 (define tree? (eq? evaluator 'tree))
+(define tiered? (eq? evaluator 'tiered))
+
+;; ---- the tier ---------------------------------------------------------------------------------
+;; visits : the nodes the walker has visited in this process. What an evaluation adds to it is the
+;; work that evaluation did, in a unit that is the same from run to run.
+(define visits 0)
+;; compile-after : Natural   the visits an expression is walked for before it is prepared
+(define compile-after
+  (let ([n (string->number (or (getenv "FHIRPATH_COMPILE_AFTER") ""))])
+    (if (exact-nonnegative-integer? n) n 1000)))
+;; A Spent is a box of the visits an expression (an AST, by identity: a text is parsed to one AST)
+;; has cost so far, or of #t once it is prepared. It is the expression's, not a procedure's: a
+;; consumer that makes a procedure anew for each use (a view compiled at every call) finds the
+;; expression as warm as its earlier procedures left it.
+;; spent-by : ast -> Spent   emptied when the type registry moves (the programs ir.rkt keeps are
+;; emptied with it, so an expression earns its preparation again)
+(define spent-by (make-ephemeron-hasheq))
+(define spent-generation -1)
+;; spent-of : ast Natural -> Spent   the expression's count under this registry generation
+(define (spent-of ast now)
+  (unless (eqv? spent-generation now) (hash-clear! spent-by) (set! spent-generation now))
+  (or (hash-ref spent-by ast #f) (let ([b (box 0)]) (hash-set! spent-by ast b) b)))
+;; walked/counted : Spent (-> Coll) -> Coll   one evaluation by the walker, its work added to the count
+(define (walked/counted b thunk)
+  (define before visits)
+  (set-box! b (+ (unbox b) 1))                      ; an evaluation that raises has cost one
+  (begin0 (thunk)
+          (let ([s (unbox b)]) (unless (eq? s #t) (set-box! b (+ s (- visits before) -1))))))
+;; prepared? : Spent Natural -> Boolean   has the expression spent this budget (and is it marked so)
+(define (prepared? b budget)
+  (define s (unbox b))
+  (or (eq? s #t) (and (>= s budget) (begin (set-box! b #t) #t))))
+;; tier-eval : ast Coll Env Symbol|#f -> Coll   the walker, until the expression has spent its budget
+(define (tier-eval ast coll e type)
+  (define b (spent-of ast (type-registry-generation)))
+  (if (prepared? b compile-after)
+      ((ir-direct 'ir-closure ast type) coll e)
+      (walked/counted b (lambda () (walk ast coll e)))))
 ;; ir : 'ir-tree | 'ir-closure | 'ir-chez | #f   the IR back end in force, if one is
 (define ir (and (memq evaluator '(ir-tree ir-closure ir-chez)) evaluator))
 
@@ -81,11 +149,14 @@
   (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
   (when type (analyze ast type #:strict? strict?))
   (define e (env root 0 '() (box (hash)) ext root))
-  (if ir (fp-eval/ir ir ast root e type) (fp-eval ast root e)))
+  (cond [tiered? (tier-eval ast root e type)]
+        [ir (fp-eval/ir ir ast root e type)]
+        [else (fp-eval ast root e)]))
 
 ;; fp-eval : ast Coll Env -> Coll   by the evaluator in force
 (define (fp-eval node coll e)
   (cond [tree? (walk node coll e)]
+        [tiered? (tier-eval node coll e #f)]
         [ir (fp-eval/ir ir node coll e #f)]
         [else (fp-eval/compiled node coll e)]))
 (define (fp-eval/tree node coll e) (walk node coll e))
@@ -105,12 +176,14 @@
   (define no-externals (hash))
   (define (attempt thunk) (with-handlers ([exn:fail? values]) (thunk)))
   (case evaluator
-    [(ir-tree ir-closure ir-chez)
+    [(tiered ir-tree ir-closure ir-chez)
+     ;; (a group is made to be run many times: under the tier it is prepared at once)
+     (define backend (if (eq? evaluator 'tiered) 'ir-closure evaluator))
      ;; A Plan is (vector (vectorof Direct|exn) (listof Symbol))
      (define (plan-for type)
        (define refused (for/vector ([a (in-list asts)])
                          (and check type (attempt (lambda () (analyze a type #:strict? strict?) #f)))))
-       (define-values (ds keys) (group-directs evaluator asts type))
+       (define-values (ds keys) (group-directs backend asts type))
        (vector (for/vector ([d (in-list ds)] [r (in-vector refused)]) (or r d)) keys))
      (define plans (cons -1 (make-hasheq)))
      (define last (cons #f #f))
@@ -141,7 +214,7 @@
 ;; the last root type it met (a pair replaced whole), so an expression run over resource after
 ;; resource of one type asks neither again.
 (define (fhirpath-procedure ast [check 'strict]) (fhirpath-procedure/evaluator ast check evaluator))
-(define (fhirpath-procedure/evaluator ast check evaluator)
+(define (fhirpath-procedure/evaluator ast check evaluator #:compile-after [budget compile-after])
   (define strict? (eq? check 'strict))
   (define checked (cons #f #f))                      ; (type . #t) for the last type that passed
   (define (check! root)
@@ -182,7 +255,12 @@
      (lambda (root [ext no-externals])
        (check! root)
        (walk ast root (env root 0 '() (box (hash)) ext root)))]
-    [(ir-tree ir-closure ir-chez)
+    [(tiered ir-tree ir-closure ir-chez)
+     (define backend (if (eq? evaluator 'tiered) 'ir-closure evaluator))
+     ;; under the tier: the expression's count for the registry generation `since` (asked again
+     ;; when the registry has moved); any other evaluator has nothing to spend
+     (define spent #f)
+     (define since -1)
      ;; the lean entry: the root's type and the registry's generation asked once a call, and the
      ;; static verdict and the back end's entry kept together for the last type met (a vector
      ;; replaced whole); anything else takes the way above
@@ -190,21 +268,28 @@
      (define lean (vector #f -1 #f))
      (define (ready! root type now)
        (check! root)
-       (define d (ir-run evaluator root))
+       (define d (ir-run backend root))
        (set! lean (vector type now d))
        d)
      (if lean-entry-off?
          (lambda (root [ext no-externals])
            (check! root)
-           ((ir-run evaluator root) root (env root 0 '() (box (hash)) ext root)))
+           ((ir-run backend root) root (env root 0 '() (box (hash)) ext root)))
      (lambda (root [ext no-externals])
        (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
        (define now (type-registry-generation))
        (define l lean)
-       (define d (if (and (eq? (vector-ref l 0) type) (eqv? (vector-ref l 1) now) (vector-ref l 2))
-                     (vector-ref l 2)
-                     (ready! root type now)))
-       (d root (env root 0 '() (box (hash)) ext root))))]
+       (cond
+         [(and (eq? (vector-ref l 0) type) (eqv? (vector-ref l 1) now) (vector-ref l 2))
+          => (lambda (d) (d root (env root 0 '() (box (hash)) ext root)))]
+         [else
+          (unless (eqv? since now)
+            (set! since now)
+            (when (eq? evaluator 'tiered) (set! spent (spent-of ast now))))
+          (cond [(and spent (not (prepared? spent budget)))
+                 (check! root)
+                 (walked/counted spent (lambda () (walk ast root (env root 0 '() (box (hash)) ext root))))]
+                [else ((ready! root type now) root (env root 0 '() (box (hash)) ext root))])])))]
     [else
      (lambda (root [ext no-externals])
        (check! root)
@@ -212,6 +297,7 @@
 
 ;; ---- the tree walker (the reference) ----------------------------------------------------------
 (define (walk node coll e)
+  (set! visits (add1 visits))
   (match node
     [(fp-lit v) (lit->coll v)]
     [(fp-var '$this) (env-this e)]

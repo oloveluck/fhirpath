@@ -670,3 +670,42 @@ subexpression left to its closure); the evaluator harness, 31 arms (the five gen
 of them `ir-tier`: each program run across the switch, three evaluations that must agree), 0 differ
 over R4 and R5; 5,000 generated expressions, 28 arms, 0 differ; tests/unboxed-test.rkt 154,385
 comparisons, 0 differ.
+
+## A tier before the IR: walk first, prepare when earned (2026-12-11)
+**Hypothesis.** The IR's preparation is paid by every expression and earned back only by those
+evaluated a few hundred times; a counter in front of it removes the cost from one-shot commands
+and costs steady-state work nothing.
+
+**Measured first** (tests/bench.rkt's programs, each prepared anew; µs an expression):
+
+| | search | constraints |
+|---|---|---|
+| static check | 2 | — |
+| lower | 2 | 5.5 |
+| + verify | 6.1 | 21.9 |
+| + passes | 14.2 | 82 |
+| + closures | 18.3 | 103.8 |
+| an evaluation: walker / ir-closure / the old closure compiler | 0.556 / 0.378 / 0.467 | 1.118 / 0.745 / 0.799 |
+
+Break-even: 100 evaluations (search) to 280 (constraints). Whole commands on the IR-at-once
+default against the baseline of 2026-12-09: `--tck r5` 739 against 637 ms, `--tck r4` 559 against
+489; loading fhirpath/eval 287 against 266 ms (the IR's modules).
+
+**Built.** eval.rkt's `tiered` evaluator (the default): the walker until an AST's walks have
+visited 1,000 nodes, then ir-closure; ir.rkt loaded at the first preparation. CLAUDE.md, "Walked
+first, prepared when it has earned it", has the design.
+
+**First cut, wrong.** The count was kept per procedure. sql-on-fhir asks for a new procedure of
+the same AST at every view evaluation, so no view expression was ever prepared: the eCQM views
+2.42 ms against 1.98. Per AST: 1.99.
+
+**Result** (the same machine, alternated; baseline in brackets): `--tck r5` 630 ms (643), `--tck
+r4` 467 (471), `raco sql-on-fhir tck` 530 (534), the mapping tutorial 61.7 µs a case (63.1; it was
+74); search 0.186-0.190 µs and constraints 0.739-0.762 an evaluation, the loops over a Bundle
+36-37.7 / 7.3 / 40.5 / 87.5 µs, index extraction 42.6 µs a resource, the eCQM views 1.99 ms: as
+with the IR at once. The budget, swept (0 / 300 / 1,000 / 3,000 nodes): the tutorial 77.1 / 61.9 /
+62.8 / 64.2 µs, index extraction 42.7 / 42.2 / 42.6 / 43.9: flat between 300 and 1,000. Kept.
+
+**Not built**: keeping lowered programs between processes. With the tier a process that runs an
+expression a few times prepares nothing, and one that runs it for long pays 18 to 104 µs once an
+expression: nothing left to save that a cache's own reading would not cost.

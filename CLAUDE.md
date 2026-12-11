@@ -1143,3 +1143,40 @@ whatever the table's size).
   generator mutants are rewritten for the new text (`--check`), not run.
 - Three of tests/mutation.rkt's older mutants no longer apply to their files (`--check` names
   them: two of ir/input.rkt, one of ir/effects.rkt): left, the analysis being stopped.
+
+## Walked first, prepared when it has earned it (2026-12-11; EXPERIMENTS.md, "A tier before the IR")
+The owner, of what to improve next for a fast compiler: make preparing an expression cheap or
+avoidable. Preparing one through the Core IR (lower, verify, seven passes, closures) costs 18 µs
+for a search expression and 104 µs for a constraint; it saves 0.18 and 0.37 µs an evaluation over
+the walker. An expression evaluated a few times never earns that back, and commands that run each
+expression once (the HL7 suites, one validation, a map over one resource) had got 3 to 27% slower
+when the IR became the default.
+- **The default evaluator is `tiered`** (eval.rkt): an expression is run by the tree walker — the
+  reference — until its walks have visited `compile-after` nodes (1,000; `FHIRPATH_COMPILE_AFTER`),
+  and from then on by ir-closure with every pass. The count is of WORK (`visits`, a node the
+  walker enters), so it is the same from run to run, and it is kept per AST (`spent-of`: a box by
+  the AST's identity, emptied when the type registry moves), not per procedure: sql-on-fhir makes
+  a new `fhirpath-procedure` of the same AST at every `eval-view`, and counted per procedure
+  nothing was ever prepared (the eCQM views 2.42 ms against 1.98). `FHIRPATH_EVALUATOR=ir-closure`
+  prepares at once, as before today; `tree`, `compiled`, `ir-tree`, `ir-chez` are what they were.
+  `fhirpath-procedure/evaluator … #:compile-after n` for a test. A group
+  (`fhirpath-procedures`) is prepared at once: it is asked for by a caller that keeps it.
+- **ir.rkt is loaded when an expression is first prepared** (`from-ir`: a runtime module path,
+  required in this module's own namespace and kept in a variable): a process that prepares
+  nothing declares no module of `fhir/ir` or `fhirpath/ir`.
+- This tier is not ir.rkt's `current-tier-after` (`FHIRPATH_TIER`, off by default), which takes a
+  loop program from closures to machine code. Walker -> closures is the default; closures ->
+  code the opt-in.
+- **Held**: the evaluator harness has the arm `tiered` — a procedure with a budget of one node
+  asked three times (walked, across the switch, prepared), which must agree with itself and then
+  with the walker: 32 arms, 0 differ over R4 and R5. Every package's suite under the default.
+- **Measured** (one machine; the baseline is the family as of 2026-12-09, before the IR):
+  `raco fhirpath --tck r5` 739 -> 630 ms (baseline 643), `--tck r4` 559 -> 467 (471); loading
+  fhirpath/eval 287 -> 272 ms (267); the mapping tutorial, whose every case registers its logical
+  models again and so prepares afresh, 74 -> 61.7 µs a case (63.1). Unchanged where expressions are
+  kept: search 0.19 µs and constraints 0.75 µs an evaluation, the Bundle loops, index extraction
+  (42.6 µs a resource), the views. A budget of 0, 300, 1,000 and 3,000 nodes: the tutorial 77.1,
+  61.9, 62.8, 64.2 µs; index extraction 42.7, 42.2, 42.6, 43.9.
+- What a consumer may see: the walker reads every item a loop tests and a prepared `exists` or
+  `first` stops (the fuse pass, weighed by the owner on 2026-12-10), so sql-on-fhir's notes on
+  unread values may name more for an expression's first evaluations than for its later ones.
