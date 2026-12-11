@@ -23,7 +23,7 @@
 
 (require racket/match
          fhir/ir/ast (submod fhir/ir/effects unchecked)
-         (only-in (submod fhir/ir/address unchecked) address-program)
+         
          "effects.rkt" "rewrite.rkt")
 
 (provide fuse-program)
@@ -47,7 +47,7 @@
        (ir-each 'find s n b (locs x f))]
       [_ x]))
   (match p
-    [(expr-program ps t x) (address-program (expr-program ps t (rewrite x (root-place root) fuse)))]))
+    [(expr-program ps t x) (with-body p (rewrite x (root-place root) fuse))]))
 
 (module+ test
   (require rackunit (only-in fhir/r4/schemas) (only-in fhir/ir/print ir->sexp)

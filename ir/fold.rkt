@@ -43,7 +43,6 @@
 
 (require racket/match racket/list
          fhir/ir/ast (submod fhir/ir/effects unchecked)
-         (only-in (submod fhir/ir/address unchecked) address-program)
          (only-in "../decimal.rkt" fp-decimal? decimal->string)
          (only-in "../value.rkt" fp-quantity? fp-quantity-value fp-quantity-unit fp-long? fp-long-v)
          (only-in "../temporal-ops.rkt" value->moment moment->string)
@@ -151,7 +150,7 @@
        (if l (lit l (expr-loc x)) x)]
       [_ x]))
   (match p
-    [(expr-program ps t x) (address-program (expr-program ps t (rewrite x (root-place root) fold)))]))
+    [(expr-program ps t x) (with-body p (rewrite x (root-place root) fold))]))
 
 ;; empties-program : Program Symbol|#f -> Program
 (define (empties-program p root) (fold-program p root #:empties? #t))
@@ -168,7 +167,7 @@
       [(ir-let '() b _) #:when (not (memq 'binds (fx-kinds (of b (place-cx pl))))) b]
       [_ x]))
   (match p
-    [(expr-program ps t x) (address-program (expr-program ps t (rewrite x (root-place root) unscope)))]))
+    [(expr-program ps t x) (with-body p (rewrite x (root-place root) unscope))]))
 
 (module+ test
   (require rackunit (only-in fhir/r4/schemas) (only-in fhir/ir/print ir->sexp)

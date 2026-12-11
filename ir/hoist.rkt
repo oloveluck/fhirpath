@@ -28,7 +28,7 @@
 
 (require racket/match racket/list
          fhir/ir/ast (submod fhir/ir/effects unchecked)
-         (only-in (submod fhir/ir/address unchecked) address-program)
+         (only-in "rewrite.rkt" with-body)
          "effects.rkt")
 
 (provide hoist-program invariant?)
@@ -44,7 +44,7 @@
      (define (keep? y)
        (and (worth-keeping? y) (invariant? y names)
             (andmap (lambda (k) (eq? k 'data)) (fx-kinds (of y (item-ctx root-ctx))))))
-     (address-program (expr-program ps t (hoist x keep? next-key!)))]))
+     (with-body p (hoist x keep? next-key!))]))
 
 ;; hoist : Expr (Expr -> Boolean) (-> Symbol) -> Expr   every loop whose body holds an invariant made
 ;; to keep it; the loops inside a kept invariant and inside a body are left as they are (a body's

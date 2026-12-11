@@ -16,7 +16,7 @@
 (require racket/match
          fhir/ir/ast
          (only-in (submod fhir/ir/passes unchecked) map-children)
-         (only-in (submod fhir/ir/address unchecked) address-program)
+         (only-in "rewrite.rkt" with-body)
          (only-in "typetest.rkt" complex-name))
 
 (provide variants-program variant-of)
@@ -28,7 +28,7 @@
 ;; variants-program : Program Symbol|#f -> Program
 (define (variants-program p root)
   (match p
-    [(expr-program ps t x) (address-program (expr-program ps t (vary x)))]))
+    [(expr-program ps t x) (with-body p (vary x))]))
 
 ;; vary : Expr -> Expr   bottom-up, every base with a complex FHIR specifier made its variant
 (define (vary x)

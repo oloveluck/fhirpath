@@ -24,7 +24,7 @@
 
 (require racket/match
          fhir/ir/ast (submod fhir/ir/effects unchecked)
-         (only-in (submod fhir/ir/address unchecked) address-program)
+         
          (only-in fhir/model/registry type-registered?)
          (only-in (submod "../types.rkt" unchecked) fhir-ancestors fhir-ancestors-strict primitive-codes)
          (only-in racket/string string-split)
@@ -89,7 +89,7 @@
          [else x])]
       [_ x]))
   (match p
-    [(expr-program ps t x) (address-program (expr-program ps t (rewrite x (root-place root) decide)))]))
+    [(expr-program ps t x) (with-body p (rewrite x (root-place root) decide))]))
 
 (module+ test
   (require rackunit (only-in fhir/r4/schemas) (only-in fhir/ir/print ir->sexp)

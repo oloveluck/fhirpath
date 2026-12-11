@@ -53,6 +53,7 @@
   (make-parameter (pass-names (select-passes (passes-for #f) (or (getenv "FHIRPATH_IR_PASSES") default-ir-passes)))))
 
 ;; optimize : Program Symbol|#f [(listof Symbol)] [#:verify (Program -> (listof Problem))] -> Program
-;; the program through the passes named (in the pipeline's order), verified after each
-(define (optimize p root [names (current-ir-passes)] #:verify [verify (lambda (_) '())])
-  (run-passes (filter (lambda (ps) (memq (pass-name ps) names)) (passes-for root)) p #:verify verify))
+;; the program through the passes named (in the pipeline's order), each program a pass makes verified
+;; once (#:verified? #t: the input was)
+(define (optimize p root [names (current-ir-passes)] #:verify [verify (lambda (_) '())] #:verified? [verified? #f])
+  (run-passes (filter (lambda (ps) (memq (pass-name ps) names)) (passes-for root)) p #:verify verify #:verified? verified?))

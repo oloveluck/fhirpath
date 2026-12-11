@@ -1069,3 +1069,13 @@ R5 1044/1044, R4 932/934, UCUM 573/573 under the default, ir-tree, ir-closure an
 sql-on-fhir 1,895 and fml 615. Whole commands level (`raco fhirpath --tck r5` 616-648 against
 624-640 ms with phase 2's passes; `raco fsh check` on mCODE 2.15-2.20 s either way). Mutation
 analysis was stopped by the owner.
+
+## Compiling into the IR, cheaper (2026-12-11; the fhir repository's docs/core-ir.md, "What compiling into the IR costs")
+Measured over the bench's 1,702 distinct (expression, root type) pairs: a new expression cost about
+86 µs to lower, pass and verify, 55 of it the verifier, run after each of the seven passes though most
+change nothing. The foundation's `map-children` and addressing now hand back an unchanged node as
+itself; `run-passes` verifies each program once (ir.rkt passes `#:verified? #t`: `lowered` has
+verified the lowering); every pass ends in `with-body` (ir/rewrite.rkt), which hands the program back
+when its body is its own instead of addressing it again. 50–53 µs now. The fold pass is the largest
+pass only on HL7's suite (constant expressions it computes); on search and constraint expressions it
+is 2.5 µs.

@@ -65,7 +65,7 @@
   (or (hash-ref known key #f)
       (let* ([p0 (lower-program ast type)]
              [_ (check! ast type 'lowering p0)]
-             [p (optimize p0 type passes #:verify (lambda (q) (problems-of q)))])
+             [p (optimize p0 type passes #:verify (lambda (q) (problems-of q)) #:verified? #t)])
         (hash-set! lowerings ast (hash-set known key p))
         p)))
 

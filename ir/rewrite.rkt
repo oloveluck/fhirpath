@@ -14,10 +14,11 @@
 (require racket/match
          fhir/ir/ast (submod fhir/ir/effects unchecked)
          (only-in (submod fhir/ir/passes unchecked) map-children)
+         (only-in (submod fhir/ir/address unchecked) address-program)
          (only-in "effects.rkt" lazy-ctx)
          (only-in "types.rkt" child-where))
 
-(provide (struct-out place) root-place child-place rewrite)
+(provide (struct-out place) root-place child-place rewrite with-body)
 
 (struct place (cx where))
 
@@ -38,3 +39,9 @@
 ;; `f` on the node rebuilt from them
 (define (rewrite x pl f)
   (f (map-children x (lambda (c role) (rewrite c (child-place x role pl) f))) pl))
+
+;; with-body : Program Expr -> Program   the program with this body, addressed: the program itself
+;; when the body is its own (a pass that changed nothing hands back its input, unaddressed again)
+(define (with-body p body)
+  (match p
+    [(expr-program ps t x) (if (eq? body x) p (address-program (expr-program ps t body)))]))
