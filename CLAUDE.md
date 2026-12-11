@@ -1079,3 +1079,33 @@ verified the lowering); every pass ends in `with-body` (ir/rewrite.rkt), which h
 when its body is its own instead of addressing it again. 50–53 µs now. The fold pass is the largest
 pass only on HL7's suite (constant expressions it computes); on search and constraint expressions it
 is 2.5 µs.
+
+## Unboxed singletons in the closure back end; three library routines (2026-12-11; EXPERIMENTS.md, the section of that name)
+The first milestones of the fhir repository's `docs/ir-optimization-plan.md`, measured first each time.
+- **ir/closure.rkt has an unboxed mode, the default** (`FHIRPATH_EXPERIMENT_OFF=UNBOXED` for the
+  old compile). An R is a Coll or ONE item standing for the collection of it (no item is a pair
+  or '()): `compile-r : Expr Boolean -> (R Env -> R)`, `r->coll` where a catalogue implementation
+  is handed a list. Two contexts: ENV (`$this`, `$index`, `$total` are the environment's) and ITEM
+  (the focus is the item and `$this`; the Env is the loop's own, no environment made for an item)
+  for a loop body `item-body?` accepts: no `$index`, no lazy call but and/or/once/cells and
+  exists() of no criterion, no sort/aggregate/selector. A Truth is never wrapped as a value
+  (`truth-call?`: the first cut did, and `where($index)` kept everything).
+  `compile-known-call`, `compile-logic`, `compile-truth-of`, `compile-exists` answer for the shapes
+  they name and hand every other shape to the catalogue's implementation; tests/unboxed-test.rkt
+  (through the `for-test` submodule) holds each to it over tests/traits-test.rkt's items in every
+  form: 154,385 comparisons. A new form goes there with its test.
+- **navigate.rkt**: `navigator/item` (a step of one item, its answer as the node holds it;
+  `navigator` is built on it), `field-raw`; a step's plans are kept by type in a table beside the
+  last one; `node-children` places each field held by its position in the definition
+  (`positions`), still held to `node-children/definition`. ir/input.rkt: `item-step`.
+- **equality.rkt**: `distinct=` of five or more texts goes through a table (`distinct-texts`),
+  held to `distinct=/pairwise`, the definition.
+- `type-registry-generation` comes from `(submod fhir/model/registry unchecked)`.
+- Measured (three alternations with the committed code): search 0.264 -> 0.235 µs, constraints
+  1.012 -> 0.799, union-search 1.162 -> 1.008, suite 1.396 -> 1.343, loops 11.73 -> 1.59 (the
+  Bundle's own constraint made 423,000 comparisons of its fullUrls).
+- Not built, by the plan's own thresholds: wider fusion (2 of 734 published programs), a path
+  as one operation (the lists it was to remove are gone; what is left is a closure call a step).
+- What is left of the ceiling's loop cases is closure calls (seven an item): the first place a
+  code generator would pay. Floors unchanged: R5 1044/1044, R4 932/934, UCUM 573/573; tests
+  3,422 -> 8,672.

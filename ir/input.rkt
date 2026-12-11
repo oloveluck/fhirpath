@@ -21,10 +21,10 @@
          (only-in (submod fhir/model/node unchecked) fhir-ref)
          (only-in fhir/model/base primitive-type? element-extension element-id)
          (only-in (submod "../value.rkt" unchecked) item->system)
-         (only-in (submod "../navigate.rkt" unchecked) navigate navigator node-children field-values no-field listify)
+         (only-in (submod "../navigate.rkt" unchecked) navigate navigator navigator/item node-children field-values field-raw no-field listify)
          (submod "../functions.rkt" unchecked))
 
-(provide fhir-node-protocol)
+(provide fhir-node-protocol item-step)
 
 (define step-cache-off?
   (and (member "STEP_CACHE" (regexp-split #rx"," (or (getenv "FHIRPATH_EXPERIMENT_OFF") ""))) #t))
@@ -71,6 +71,25 @@
     [(step-children) (lambda (coll) (append-map node-children coll))]
     [(step-descendants) (lambda (coll) (descendants-proc coll '() #f #f))]))
 
+;; item-step : Step -> (Item -> R) | #f   the same step of ONE item, its answer as the node holds it
+;; (navigate.rkt's R: a Coll, or one item standing for the collection of it): what `step` answers
+;; for (list item), without the list. #f for a step that has no such form (children, descendants;
+;; every step with the step cache off). ir/closure.rkt's unboxed mode walks a path with it.
+(define (item-step s)
+  (match s
+    [_ #:when step-cache-off? #f]
+    [(or (step-dyn name) (step-field name _ _)) (navigator/item name)]
+    [(step-choice name type keys)
+     (define other (navigator/item name))
+     (define one-key (and (pair? keys) (null? (cdr keys)) (car keys)))
+     (lambda (item)
+       (cond [(and (fhir? item) (eq? (fhir-type item) type) (eq? (fhir-ref item name no-field) no-field))
+              (if one-key
+                  (field-raw item one-key)
+                  (append-map (lambda (k) (field-values item k)) keys))]
+             [else (other item)]))]
+    [_ #f]))
+
 ;; fhir-node-protocol : InputProtocol
 (define fhir-node-protocol
   (input-protocol 'fhir-node field listify primitive-value sibling resource-type step))
@@ -92,6 +111,13 @@
     (define name (match s [(step-dyn n) n] [(step-field n _ _) n] [(step-choice n _ _) n]))
     (for ([coll (list (list obs) (list pat) (list obs pat obs) (list ext) (list obs ext) '() (list "text" 7))])
       (check-equal? (answer (lambda () (nav coll))) (answer (lambda () (navigate coll name))) (format "~s over ~s" s coll))))
+  ;; the item step is the step of (list item), unboxed
+  (for* ([s (list (step-dyn 'status) (step-field 'status #f 'Observation) (step-dyn 'value)
+                  (step-choice 'value 'Observation '(valueQuantity valueString)) (step-choice 'deceased 'Patient '(deceasedBoolean))
+                  (step-dyn 'Patient) (step-dyn 'Resource))]
+         [item (list obs pat ext "text" 7 #f)])
+    (check-equal? (answer (lambda () (listify ((item-step s) item)))) (answer (lambda () ((step s) (list item)))) (format "~s of ~s" s item)))
+  (check-false (item-step (step-children)))
   (check-equal? ((step (step-children)) (list obs)) (append-map node-children (list obs)))
   (check-equal? ((step (step-children)) (list obs pat)) (append (node-children obs) (node-children pat)) "the items' children in order")
   (check-equal? ((step (step-descendants)) (list obs)) (descendants-proc (list obs) '() #f #f))

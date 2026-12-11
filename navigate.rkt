@@ -35,7 +35,7 @@
 ;; In-package callers require (submod "navigate.rkt" unchecked): the same names without their
 ;; contracts (the contracts are for callers outside the package).
 ;; The IR's input protocol (ir/input.rkt) reads a node's fields as navigation does:
-(module+ unchecked (provide field-values no-field listify))
+(module+ unchecked (provide field-values field-raw navigator/item no-field listify))
 
 (define (navigate coll name)
   (append-map (lambda (item) (navigate-one item name)) coll))
@@ -80,30 +80,45 @@
 ;; common case. The cache is one pair, replaced whole (two threads may share a step).
 ;; A Plan is 'self | 'foreign | (listof Symbol) — the choice members to read, possibly none
 (define (navigator name)
-  (define cache (cons #f '()))                      ; (type . Plan) of the last type met
+  (define step (navigator/item name))
+  (lambda (coll)
+    (cond [(null? coll) '()]
+          [(null? (cdr coll)) (listify (step (car coll)))]
+          [else (append-map (lambda (item) (listify (step item))) coll)])))
+
+;; navigator/item : Symbol -> (Item -> R)   the same step of ONE item, its answer as the node holds
+;; it: an R is a Coll, or one item standing for the collection of it (no item is a pair or '()). A
+;; field of one value is answered without a list made around it (ir/closure.rkt's unboxed mode).
+(define (navigator/item name)
+  ;; (type . Plan) of the last type met, and the Plans of every type met (a step of descendants()
+  ;; meets many types in turn: with the last type alone, each item of another type asked the
+  ;; registry again — a fifth of `descendants().linkId`). Each is replaced whole (two threads may
+  ;; share a step); the table is emptied at 64 types.
+  (define cache (cons #f '()))
+  (define plans (hasheq))
   (define (plan type)
     (define c cache)
-    (if (eq? (car c) type)
-        (cdr c)
-        (let ([p (absent-plan type name)]) (set! cache (cons type p)) p)))
-  (define (step item)
+    (cond [(eq? (car c) type) (cdr c)]
+          [else
+           (define known (hash-ref plans type #f))
+           (define p (or known (absent-plan type name)))
+           (unless known (set! plans (hash-set (if (< (hash-count plans) 64) plans (hasheq)) type p)))
+           (set! cache (cons type p))
+           p]))
+  (lambda (item)
     (cond
       [(fhir? item)
        (define held (fhir-ref item name no-field))
        (cond
-         [(not (eq? held no-field)) (listify held)]
+         [(not (eq? held no-field)) held]
          [else
           (define p (plan (fhir-type item)))
           (cond [(null? p) '()]
-                [(eq? p 'self) (list item)]
+                [(eq? p 'self) item]
                 [(eq? p 'foreign) (fp-error 'semantic (format "~a is not the context (~a)" name (fhir-type item)))]
-                [(null? (cdr p)) (field-values item (car p))]
+                [(null? (cdr p)) (field-raw item (car p))]
                 [else (append-map (lambda (m) (field-values item m)) p)])])]
-      [else (navigate-one item name)]))
-  (lambda (coll)
-    (cond [(null? coll) '()]
-          [(null? (cdr coll)) (step (car coll))]
-          [else (append-map step coll)])))
+      [else (navigate-one item name)])))
 
 ;; absent-plan : Symbol Symbol -> Plan   what `navigate-one` does for a node of `type` that does not
 ;; hold `name`, in its order
@@ -122,6 +137,10 @@
 (define (field-values item name)
   (define held (fhir-ref item name no-field))
   (if (eq? held no-field) '() (listify held)))
+;; field-raw : Node Symbol -> R   a field's value as the node holds it; none when it is absent
+(define (field-raw item name)
+  (define held (fhir-ref item name no-field))
+  (if (eq? held no-field) '() held))
 
 ;; all-schema-fields : Symbol -> (listof schema-field)
 ;; every schema-field of a type, climbing generated ancestors (constraint types, etc.); worked out
@@ -186,28 +205,38 @@
   (cond
     [(fhir? item)
      (define fields (fhir-fields item))
-     (define count (hash-count fields))
-     ;; the defined elements the node holds, in the definition's order; `found` counts them, so the
-     ;; walk stops when every field is placed and (nearly always) nothing is left to sort after
-     (let loop ([names (defined-names (fhir-type item))] [found 0] [acc '()])
-       (cond
-         [(= found count) (reverse acc)]
-         [(null? names) (append (reverse acc) (undefined-children item fields))]
-         [else
-          (define v (hash-ref fields (car names) no-field))
-          (cond [(eq? v no-field) (loop (cdr names) found acc)]
-                [(pair? v) (loop (cdr names) (add1 found) (append (reverse v) acc))]
-                [(null? v) (loop (cdr names) (add1 found) acc)]
-                [else (loop (cdr names) (add1 found) (cons v acc))])]))]
+     (cond
+       [(eqv? (hash-count fields) 0) '()]
+       [else
+        ;; each field the node holds is placed by its position in the definition (a node holds a few
+        ;; of its type's many elements: one look-up a field held, where a walk of the definition's
+        ;; names asked the node for each of them); `held` is kept with the last position first
+        (define pos (positions (fhir-type item)))
+        (define-values (held others)
+          (for/fold ([held '()] [others '()]) ([(k v) (in-hash fields)])
+            (define p (hash-ref pos k #f))
+            (if p (values (placed p v held) others) (values held (cons k others)))))
+        (define after
+          (if (null? others)
+              '()
+              (append-map (lambda (k) (listify (hash-ref fields k))) (sort others symbol<?))))
+        (for/fold ([acc after]) ([h (in-list held)])
+          (define v (cdr h))
+          (cond [(pair? v) (append v acc)] [(null? v) acc] [else (cons v acc)]))])]
     [(primitive-type? item) (element-extension item)]
     [else '()]))
 
-;; undefined-children : Node hash -> (listof Item)   the values of the fields its type does not
-;; define, by name
-(define (undefined-children item fields)
-  (define defined (defined-names (fhir-type item)))
-  (append-map (lambda (k) (listify (hash-ref fields k)))
-              (sort (filter (lambda (k) (not (memq k defined))) (hash-keys fields)) symbol<?)))
+;; positions : Symbol -> (hasheq Symbol -> Index)   where each element stands in a type's definition
+(define positions
+  (registry-memo
+   (lambda (type)
+     (for/fold ([h (hasheq)]) ([n (in-list (defined-names type))] [i (in-naturals)])
+       (if (hash-has-key? h n) h (hash-set h n i))))))
+;; placed : Index Value (listof (cons Index Value)) -> (listof (cons Index Value))   into a short
+;; list kept with the greatest position first
+(define (placed p v held)
+  (cond [(or (null? held) (> p (caar held))) (cons (cons p v) held)]
+        [else (cons (car held) (placed p v (cdr held)))]))
 
 ;; node-children/definition : Item -> (listof Item)   node-children as it is defined (the walk
 ;; above is held to it in the test): the defined fields held, in order, then the others by name

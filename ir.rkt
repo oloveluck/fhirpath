@@ -23,7 +23,7 @@
          fhir/ir/ast fhir/ir/backend
          (only-in fhir/ir/check verify problem-where problem-message)
          (only-in fhir/ir/schema-check fhir-step-problem)
-         (only-in fhir/model/registry type-registry-generation)
+         (only-in (submod fhir/model/registry unchecked) type-registry-generation)
          "ir/catalogue.rkt" "ir/lower.rkt" (only-in "ir/optimize.rkt" optimize current-ir-passes)
          (only-in "ir/tree.rkt" tree-eval tree-supports?)
          (only-in "ir/closure.rkt" closure-compile closure-supports?)

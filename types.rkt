@@ -10,7 +10,8 @@
 
 (require racket/contract
          racket/string
-         (only-in fhir/model/registry type-schema-of type-registered? type-registry-generation)
+         (only-in fhir/model/registry type-schema-of type-registered?)
+         (only-in (submod fhir/model/registry unchecked) type-registry-generation)
          (only-in fhir/model/schema type-schema-parent type-schema-spec-url)
          (only-in (submod "value.rkt" unchecked) item-fhir-type item-system-type system-value?)
          (only-in fhir/model/base primitive-type?)

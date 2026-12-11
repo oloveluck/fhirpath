@@ -30,7 +30,7 @@
          (only-in (submod "operators.rkt" unchecked) apply-binop apply-unary)
          (only-in (submod "analyze.rkt" unchecked) analyze union-branch)
          (only-in fhir/model/node fhir? fhir-type)
-         (only-in fhir/model/registry type-registry-generation)
+         (only-in (submod fhir/model/registry unchecked) type-registry-generation)
          (only-in (submod "functions.rkt" unchecked) apply-function function-applier current-unresolved-references)
          (only-in "runtime.rkt" lit->coll eval-typeop item->system-1 new-instance*)
          (only-in "ir.rkt" ir-direct group-directs))

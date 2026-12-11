@@ -50,10 +50,33 @@
 (define (member=? x coll) (for/or ([y (in-list coll)]) (item=? x y)))
 
 (define (distinct= coll)
+  (cond [(and (long? coll) (texts-of coll)) => (lambda (texts) (distinct-texts coll texts))]
+        [else (distinct=/pairwise coll)]))
+;; distinct=/pairwise : Coll -> Coll   the definition: each item against those kept before it
+(define (distinct=/pairwise coll)
   (let loop ([xs coll] [acc '()])
     (cond [(null? xs) (reverse acc)]
           [(member=? (car xs) acc) (loop (cdr xs) acc)]
           [else (loop (cdr xs) (cons (car xs) acc))])))
+;; Two texts are = exactly when they are the same string (`system-equal?`), so a collection of
+;; texts alone (ids, codes, urls: what distinct(), isDistinct() and `|` are mostly asked of) is
+;; made distinct through a table, one look-up an item, where each item was compared with every one
+;; kept before it. Any other item, and a short collection, takes the definition.
+(define (long? coll) (and (pair? coll) (pair? (cdr coll)) (pair? (cddr coll)) (pair? (cdddr coll))
+                          (pair? (cddddr coll))))
+;; texts-of : Coll -> (listof String) | #f   each item's text, when every item is a text
+(define (texts-of coll)
+  (let loop ([xs coll] [acc '()])
+    (cond [(null? xs) (reverse acc)]
+          [else (define v (item->system (car xs)))
+                (and (string? v) (loop (cdr xs) (cons v acc)))])))
+;; distinct-texts : Coll (listof String) -> Coll   the first item of each text, in order
+(define (distinct-texts coll texts)
+  (define seen (make-hash))
+  (for/list ([x (in-list coll)] [t (in-list texts)]
+             #:unless (hash-ref seen t #f))
+    (hash-set! seen t #t)
+    x))
 
 (define (item-equal? a b)
   (define sa (item->system a)) (define sb (item->system b))
@@ -138,6 +161,15 @@
 
 (module+ test
   (require rackunit (only-in "decimal.rkt" parse-decimal))
+  ;; distinct through a table is distinct by the definition: collections of texts of every length
+  ;; up to 12 over a few values (many repeats), and ones a number or a Boolean stands in
+  (let ([rng (make-pseudo-random-generator)])
+    (parameterize ([current-pseudo-random-generator rng]) (random-seed 7))
+    (for* ([n (in-range 0 13)] [_ (in-range 200)])
+      (define texts (for/list ([_ (in-range n)]) (vector-ref #("a" "b" "c" "" "A" "ab") (random 6 rng))))
+      (check-equal? (distinct= texts) (distinct=/pairwise texts))
+      (define mixed (for/list ([t (in-list texts)]) (case (random 9 rng) [(0) 1] [(1) #t] [(2) (parse-decimal "1.0")] [else t])))
+      (check-equal? (distinct= mixed) (distinct=/pairwise mixed))))
   (check-eq? (coll-equal (list 1) (list 1)) 'true)
   (check-eq? (coll-equal (list 1) (list 2)) 'false)
   (check-eq? (coll-equal (list 1) '()) 'empty)

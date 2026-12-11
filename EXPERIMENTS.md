@@ -478,3 +478,94 @@ the field reads, which no variant built here specializes); s4 0.984 -> 0.936, c2
 Found by the gates: the hoist's first cut keyed every invariant of a loop alike (a second invariant
 answered the first's value; one of 5,000 generated expressions); and generated-test meeting a
 second's tick in `now()` between two arms (now asked again).
+
+## Unboxed singletons, no environment for an item, and three library routines (2026-12-11; the fhir repository's docs/ir-optimization-plan.md, M0 to M2)
+
+The plan's first three milestones. Every number: CPU time outside collection, the least of 15
+rounds, arms in alternate processes, on a machine about 1.4 times slower than the one the ceiling
+was first measured on (and shared: a ratio within a row is what to read).
+
+**M0, measured first.** The ceiling again, against the default as it stood (closure / hand-written
+`b`): l2 `entry.exists(resource.ofType(Encounter).status = 'finished')` 37.3 / 4.9 µs (7.6x); c5
+bdl-3 161 / 73 (2.2x); l1 `…where(status = 'final').first()` 70.7 / 27.0 (2.6x); the small
+constraints 1.5–1.9x; s3 1.5x, s4 1.7x; one-step search paths 1.2x. The ceiling's `a` arm (one
+loop, the catalogue's procedures, NO environment for an item) puts the environment at about 13% of
+l2: the rest of the gap is a list made at every step and operations that take any value. What the
+published expressions call (the optimized programs of the bench, weighted by evaluations): search
+is field steps and `as` of a type (10,629 steps and 2,273 casts in 10,413 evaluations; a loop in
+427); constraints are `empty` (1,956), `or` (1,546), `=` (1,144), `exists` (598), `not`, `and`,
+and one loop in three.
+
+**M1, built** (ir/closure.rkt, "the unboxed mode"; `FHIRPATH_EXPERIMENT_OFF=UNBOXED` compiles as
+before). Three of the plan's ideas in one change to the closure back end, none an analysis:
+- *A value need not be a list* (plan C; unboxing, with the representation tested where a value is
+  used instead of inferred: `pair?`/`null?`). An R is a Coll or ONE item standing for the collection
+  of it. A field of one value is answered as the node holds it (`navigator/item`, `item-step`), a
+  path of such fields walks item to item, a test answers #t or #f. A list is made only where a
+  catalogue implementation is handed one.
+- *An item needs no environment* (plan D; escape analysis, decided by the body's form): a loop
+  body that reads `$this` alone, binds no name and calls no lazy function (`item-body?`) is
+  compiled with the item as its focus and `$this`, and the loop's own Env. Any other body is run as
+  before.
+- *Operations answered for the shapes that occur* (plan B; specialization, each with the
+  catalogue's implementation as its fallback, so it is right for every shape): `empty`, `count`,
+  `exists()`, `not`, the truth test, `=`/`!=` of two texts or two Booleans and with a literal
+  text, `< > <= >=` of two Integers, `implies`/`and`/`or` of Booleans, `ofType`/`as`/`is` of a known
+  type on one item. tests/unboxed-test.rkt holds each to its implementation over the traits
+  material in every form a value can take: 154,385 comparisons, 0 differ; and/or read their right
+  operand exactly when the implementation does.
+The first cut wrapped a test's Truth as a value (`where($index)` kept every item: 1,264 partition
+failures and 3 of 5,000 generated expressions, found by the harness at once).
+
+**Three routines the profile of the constraints found** (a third of that workload was ONE
+constraint, a Questionnaire's `descendants().linkId.isDistinct()`, and none of its time dispatch):
+- `node-children` asked the node for every element its type defines, in order (25 look-ups for a
+  node that holds 3 fields): each field held is now placed by its position in the definition
+  (`positions`). descendants() of a Questionnaire 45.6 -> 26.7 µs.
+- a step's inline cache held ONE type; descendants() hands a step many types in turn, and each
+  change asked the registry again (`absent-plan`): a table of plans by type beside the last one
+  (a polymorphic inline cache, Hölzle, Chambers & Ungar 1991; plan G's idea where it was needed).
+- `distinct=` compared each item with every one kept before it: a collection of texts alone is
+  made distinct through a table (two texts are = exactly when they are the same string). The
+  Bundle's own constraint over 920 fullUrls was 423,000 comparisons.
+That constraint: 126 -> 43 µs. And `type-registry-generation` is asked without its contract (a
+submodule of fhir/model/registry: the 15 ns the lean entry had left).
+Tried and taken out, each measured at no gain: descendants() without copying its pending list;
+walking a node's fields with `in-immutable-hash`.
+
+| workload, least µs an evaluation | before (70439e4) | library routines only | all |
+|---|---|---|---|
+| search | 0.264 | 0.250 | 0.235 |
+| constraints | 1.012 | 0.932 | 0.799 |
+| suite | 1.396 | 1.343 | 1.343 |
+| union-search | 1.162 | 1.096 | 1.008 |
+| loops | 11.73 | 2.02 | 1.59 |
+
+(before and all: the least of three alternations of the two builds, the committed code shadowing
+the package through PLTCOLLECTS; the middle column the new build with UNBOXED off; the bench's
+checksums the same in all three.) The ceiling's cases after, closure / `b`: l2 17.5 / 5.3 µs (3.3x,
+was 7.6x); c5 71.6 / 69.4 (1.03x, was 2.2x); l1 56.5 / 26.3 (2.1x); c1 0.215 / 0.191; c3 0.255 /
+0.213; c2 1.17 / 0.66; s3 0.39 / 0.32; s4 1.24 / 0.84; the closure-to-direct gap 1.02–1.05x
+(1.13–1.21x). The plan's targets: l2 under a third of its time (not met: 47%); constraints under
+0.55 of 0.745 µs, 26% (21%).
+
+**What is left in a tight loop is the closures themselves.** l2 runs seven closures an item
+(the loop's consumer, the test, `=`, two steps, the type filter, the focus) for 19 ns an item
+against 5: about 13 ns of calls. This is the first workload where dispatch IS most of the gap,
+which is the plan's condition for a code generator (K) — for loops over hundreds of items, not for
+the one-step expressions that are most of what is published.
+
+**M2, measured and not built.** *Wider fusion* (F): a folding consumer over a loop
+(count/empty/first/sum/distinct of a where or select) stands in 0 of the 551 distinct search
+programs and 2 of the 183 constraint programs; a loop over a loop in 0 and 1. Under the plan's
+5%: not built. *A path as one operation* (E): the lists between steps are gone with the unboxed
+mode; what fusing three steps into one closure still saves, measured (`code.coding.code` over the
+Observations, the three item steps composed by hand against the procedure): 10–14%, most of it the
+procedure's entry that the hand version skips; and a path of three or more steps stands in 10 of
+551 search programs. Under 5% of index extraction: not built.
+
+Held: the evaluator harness's 30 arms over R4 and R5, 0 differ (814 checks), also with UNBOXED
+off; 90,000 generated expressions over three seeds, 27 arms, 0 differ, 0 step-type or effect
+claims broken; `raco test -p fhirpath` 8,672 (navigate's and equality's own tests are most of the
+new ones); HL7's R5 1044/1044, R4 932/934, UCUM 573/573; sql-on-fhir 1,895 and 144/144, fml 615
+and every floor, fhir-validation 476, fhir-tx 182, vcl 411.

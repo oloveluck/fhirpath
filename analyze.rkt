@@ -24,7 +24,8 @@
                   fp-desc? fp-desc-key fp-new? fp-new-type fp-new-elements)
          (only-in (submod "navigate.rkt" unchecked) all-schema-fields resource-type-name?)
          (only-in (submod "types.rkt" unchecked) fhir-ancestors primitive-codes registry-memo)
-         (only-in fhir/model/registry type-schema-of type-registered? type-registry-generation)
+         (only-in fhir/model/registry type-schema-of type-registered?)
+         (only-in (submod fhir/model/registry unchecked) type-registry-generation)
          (only-in fhir/model/schema
                   schema-field-name schema-field-ftype schema-field-choice-base
                   ftype-tag ftype-prim-code ftype-type-name inherited-field-ftype))
