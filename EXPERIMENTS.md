@@ -569,3 +569,104 @@ off; 90,000 generated expressions over three seeds, 27 arms, 0 differ, 0 step-ty
 claims broken; `raco test -p fhirpath` 8,672 (navigate's and equality's own tests are most of the
 new ones); HL7's R5 1044/1044, R4 932/934, UCUM 573/573; sql-on-fhir 1,895 and 144/144, fml 615
 and every floor, fhir-validation 476, fhir-tx 182, vcl 411.
+
+## Native code for loops: measured first, then built (2026-12-11; the plan's K)
+
+The owner: "Yes do these next" — of the plan's last step, machine code for loops alone, "measured
+first on the ceiling's two loop cases" (`l1`: `entry.resource.ofType(Observation).where(status =
+'final').first()`, `l2`: `entry.exists(resource.ofType(Encounter).status = 'finished')`, each over
+a Bundle of 920 entries).
+
+**Measured first: what a generator would write, by hand** (`tests/ceiling/hand.rkt`, the `g`
+versions: every unboxed form of ir/closure.rkt pasted where its closure was called, a field read
+in line, nothing else changed; `racket tests/ceiling/ceiling.rkt check` holds them to the walker
+and to the default evaluator's reads). Against the closures: `l1` 1.06x, `l2` 1.47x. So the
+closures were NOT most of the gap to the hand-written floor (2.0x and 3.8x), and the section
+above was wrong to say so: it divided `l2`'s time by 920 items, and `l2` has its answer at about
+the 165th. Where the time was (`parts.rkt`, scratch: a loop over the Bundle's entries, a part
+added at a time, nanoseconds an entry):
+
+| | ns an entry |
+|---|---|
+| the loop itself | 2.2 |
+| + the entry's `resource` read from the node (`fhir-ref`) | 28.8 |
+| + `ofType(Encounter)` by the type tester | 54.3 |
+| (the same test as `eq?` on the node's type) | 29.9 |
+
+Both are one look-up in a MUTABLE hash table: 21 ns in this Racket CS, hit or miss, whatever the
+table's size (it takes the table's lock); an immutable table answers in 10 to 13 ns, `assq` over
+one to eight pairs in 3 to 8. And two things only `l2` paid: after `any` had its answer the pushed
+source went on handing each of the 755 later entries to a test that no longer looked at it; and
+`status = 'finished'` of an entry that is no Encounter — nothing = a text — went to the general
+implementation of `=`.
+
+**Built, in the libraries** (each the same answers, held by the harness):
+- *A lazy node keeps the fields it has read in a short list* (the foundation's
+  `fhir/serialize/from-json` `lenient-reader`: a Seen is an association list up to eight fields, a
+  mutable table past that; it was a mutable table made for every node). A field read 28.8 -> 16.3
+  ns. A first cut with an immutable table past eight fields was 8% SLOWER on fresh resources asked
+  every search parameter (45 names a resource, most absent: adding to an immutable table costs more
+  than it saved); with the mutable table there that workload is level (36.5 against 35.7–36.5 µs a
+  resource, `cold.rkt`, scratch).
+- *The type tests* (types.rkt): `registry-memo` keeps one generation's answers in an immutable
+  table with the last key in front of it; a tester keeps the last node type it met; and a type
+  nothing is built on (`leaf-node-type`: most resource types) is tested by the node's type alone.
+- *A stopping loop over one step is not pushed* (ir/closure.rkt `pushed?`): the step's answer is
+  the list the node holds, so there is no list to save and nothing to drain.
+- *Nothing = anything is nothing*, answered where it stands.
+
+| µs | before | after |
+|---|---|---|
+| `l1` (find over 920 entries) | 54.5 | 27.2–29.2 |
+| `l2` (any over 920 entries) | 17.9 | 6.2–6.4 |
+
+tests/bench.rkt, the committed code and this alternated (least µs an evaluation): search 0.240 ->
+0.230–0.245, constraints 0.799 -> 0.772, suite 1.343 -> 1.343, union-search 1.052 -> 0.986–1.008,
+loops 1.614 -> 1.210–1.237 (−24%). The short expressions barely move: they read a resource's root,
+which is asked dozens of fields and keeps its table.
+
+**Then the generator** (ir/chez.rkt, rewritten). With the library costs gone the closures are a
+larger share of a loop, and the hand-written `g` is 1.19x (`l1`) and 1.49x (`l2`) ahead of them.
+`ir-chez` now writes the closure back end's unboxed forms as code — a loop, a step, a test, a
+comparison, a type test, each in place, the item a variable — and for everything else (an
+operation with no form of its own, a lazy operation, sort, aggregate, a selector, repeat, a
+subexpression past `current-split-size`) calls the closure ir-closure makes for that node. One
+definition of every operation; no second copy of the boxed generator it replaces.
+
+| µs | closures | generated code | hand `g` | hand floor `b` |
+|---|---|---|---|---|
+| `l1` | 29.2 | 26.1 (1.12x) | 24.6 | 17.4 |
+| `l2` | 6.45 | 4.57 (1.41x) | 4.34 | 3.52 |
+
+Every program compiled (`FHIRPATH_EVALUATOR=ir-chez`), against the closures: search 0.235 ->
+0.245, constraints 0.799 -> 0.852, suite 1.396 -> 1.557, union-search 1.074 -> 1.118, loops 1.237
+-> 1.210. So it gains on a loop over hundreds of items and on nothing else, as measured for the
+first generator. Compiling a program: 3.5 to 6.6 ms on average (the longest 39 ms); for `l2`'s 541
+conses, 2 ms in Racket's expander and 3 in its compiler (Chez's own `compile` takes 1.8 ms for the
+same text; not used: the code would have to be the VM's own forms).
+
+**The tier is opt-in** (`FHIRPATH_TIER=n`, ir.rkt `tiered`: a program of ir-closure's that holds a
+loop is compiled at its n-th evaluation; the closures for good if compiling fails). OFF by default,
+by arithmetic: 5 ms buys 1.9 µs an evaluation of `l2` over 920 entries — about 2,700 evaluations
+to earn it back, ten times that over a Bundle of 90 — and a store indexing resources evaluates a
+few hundred `where(…)` expressions over lists of one or two items, where the code saves nothing
+and compiling them all would cost over a second. A process that evaluates the same expressions
+over large Bundles for hours is who sets it.
+
+**The consumers** (this code and the code before it, one after the other on one machine): level.
+The eCQM views 57 / 54 ms on the engine and 45 / 43 on the IR route, the wide views 77 / 79 and
+64 / 64; a CQL patient 234 / 233 µs (Controlling High Blood Pressure) and 163 / 166 (Breast);
+validating US Core's examples 1,125 / 1,139 µs on the walker and 671 / 681 on the IR route. What
+gained is a FHIRPath loop over many nodes, each asked a field or two.
+
+Held: `raco test -p` of all fourteen packages (fhirpath 8,741; the foundation 484,112; fhir-tx
+182; fhir-validation 476; vcl 411; fml 615; sql-on-fhir 1,895; cql 1,526; fsh 985; fhir-server
+121,561; fhir-lsp 82; fhir-mcp 1,545; fhir-api 488; fhir-examples 5,209); HL7's R5 1044/1044 and
+R4 932/934, also under `FHIRPATH_EVALUATOR=ir-chez`; UCUM 573/573; CQL 1820/1823; SQL on FHIR
+144/144; fml's floors; sql-on-fhir, fml and the validator's validate-test with `FHIRPATH_TIER=2`.
+A standalone `fhirpath` executable (no Racket on the PATH) runs generated code. And:
+ir/chez.rkt's own tests (each form and loop against its closure, also with every
+subexpression left to its closure); the evaluator harness, 31 arms (the five generator arms, one
+of them `ir-tier`: each program run across the switch, three evaluations that must agree), 0 differ
+over R4 and R5; 5,000 generated expressions, 28 arms, 0 differ; tests/unboxed-test.rkt 154,385
+comparisons, 0 differ.

@@ -14,6 +14,9 @@
 ;;;      prove (`fhir-ref`), a single value unwrapped, a primitive compared with string=? or eq?,
 ;;;      an environment made only when an operation needs one; a generic call where the types do
 ;;;      not prove the shape;
+;;;   g  (the two loop cases) what a loop generator would WRITE: the closure back end's unboxed
+;;;      forms pasted where their closures were called, nothing else changed — the measurement
+;;;      taken before ir/chez.rkt was rewritten to write exactly this;
 ;;;   d  (measure only) the raw JSON read for known keys instead of the lazy node: a predicate
 ;;;      over the keys' presence. NOT the same semantics: a lenient read drops a value that is not
 ;;;      valid FHIR, which the JSON still holds; ceiling.rkt counts where it differs.
@@ -36,12 +39,13 @@
          fhir/ir/ast
          (only-in fhirpath/ir/input fhir-node-protocol)
          (only-in fhirpath/ir/catalogue implementation-of)
-         (only-in (submod fhirpath/navigate unchecked) navigator field-values no-field listify)
+         (only-in (submod fhirpath/navigate unchecked) navigator navigator/item field-values no-field listify)
          (only-in (submod fhirpath/environment unchecked) env env-lookup-external)
          (only-in (submod fhirpath/functions unchecked) proj-env)
          (only-in (submod fhirpath/equality unchecked) member=? distinct=)
          (only-in (submod fhirpath/value unchecked) item->system)
-         (only-in (submod fhirpath/types unchecked) item-of-type?)
+         (only-in (submod fhirpath/types unchecked) item-of-type? item-of-type-tester)
+         (only-in fhir/model/base primitive-type?)
          (only-in (submod fhirpath/operators unchecked) apply-binop)
          (only-in (submod fhirpath/regex unchecked) regex-matches?)
          (only-in fhirpath/runtime eval-typeop)
@@ -293,6 +297,65 @@
                (and (not (eq? r no-field)) (fhir? r) (eq? (fhir-type r) 'Encounter)
                     (let ([s (fr r 'status)]) (and (not (eq? s no-field)) (equal? (item->system s) "finished"))))))))
 
+;; ---- g: what a loop generator would WRITE (the plan's K, measured before it is built) ----------
+;; The closure back end's unboxed forms pasted in place, no closure between them: a value is a Coll
+;; or one item (an R); a field step reads the node's field in line and calls the step's own
+;; procedure only when the node does not hold it; a type test is the tester's call; `= 'text'`
+;; compares a text in line and hands any other shape to the implementation. Mechanical: every
+;; form below is one clause of ir/closure.rkt's unboxed mode, written where its closure was called.
+(define st-entry (navigator/item 'entry))
+(define st-resource (navigator/item 'resource))
+(define st-status (navigator/item 'status))
+(define observation? (item-of-type-tester 'Observation))
+(define encounter? (item-of-type-tester 'Encounter))
+(define none (string->uninterned-symbol "none"))
+(define-syntax-rule (g-step st key x)             ; the step of one item
+  (let ([it x])
+    (if (fhir? it)
+        (let ([held (fhir-ref it 'key no-field)]) (if (eq? held no-field) (st it) held))
+        (st it))))
+(define-syntax-rule (g-nav st key r)               ; the step of an R
+  (let ([v r])
+    (cond [(pair? v) (if (null? (cdr v)) (g-step st key (car v)) (append-map (lambda (x) (listify (g-step st key x))) v))]
+          [(null? v) '()]
+          [else (g-step st key v)])))
+(define-syntax-rule (g-each r x body)              ; body for each item of an R
+  (let ([v r])
+    (cond [(pair? v) (let loop ([l v]) (when (pair? l) (let ([x (car l)]) body) (loop (cdr l))))]
+          [(null? v) (void)]
+          [else (let ([x v]) body)])))
+(define-syntax-rule (g-single r)
+  (let ([v r]) (cond [(pair? v) (if (null? (cdr v)) (car v) none)] [(null? v) none] [else v])))
+(define-syntax-rule (g-text x)                     ; a text's System value, else none
+  (let ([v x]) (cond [(string? v) v] [(eq? v none) none] [(primitive-type? v) (let ([s (item->system v)]) (if (string? s) s none))] [else none])))
+(define-syntax-rule (g-coll r) (let ([v r]) (if (or (pair? v) (null? v)) v (list v))))
+(define-syntax-rule (g-true? e r)                  ; the truth of an R or a Truth
+  (let ([v r]) (cond [(eq? v #t) #t] [(eq? v #f) #f] [(null? v) #f] [else (is-true e (g-coll v))])))
+(define-syntax-rule (g-=text e r text lit)         ; r = 'text', is it true
+  (let* ([v r] [t (g-text (g-single v))])
+    (cond [(string? t) (string=? t text)] [(null? v) #f] [else (g-true? e (op-eq e (g-coll v) lit))])))
+(define lit-final '("final"))
+(define lit-finished '("finished"))
+(define (l1-g root ext)
+  (define e (root-env root ext))
+  (define found #f)
+  (g-each (g-nav st-entry entry root) en
+    (g-each (g-step st-resource resource en) r
+      (when (observation? r)
+        (unless found
+          (when (g-=text e (g-step st-status status r) "final" lit-final) (set! found (list r)))))))
+  (or found '()))
+(define (l2-g root ext)
+  (define e (root-env root ext))
+  (define s (g-nav st-entry entry root))
+  (define-syntax-rule (test en)
+    (let* ([r1 (g-step st-resource resource en)]
+           [r2 (cond [(pair? r1) (filter encounter? r1)] [(null? r1) '()] [(encounter? r1) r1] [else '()])])
+      (g-=text e (g-nav st-status status r2) "finished" lit-finished)))
+  (list (cond [(pair? s) (let loop ([l s]) (and (pair? l) (or (test (car l)) (loop (cdr l)))))]
+              [(null? s) #f]
+              [else (test s)])))
+
 (define cases
   (list
    (ceiling-case 's1-token "a token: one field of the resource, the commonest shape of a search parameter"
@@ -319,9 +382,9 @@
      "entry.all(request.exists() = (((%resource.type = 'batch') or (%resource.type = 'transaction')) or (%resource.type = 'history')))"
      'Bundle 'loops `((a . ,c5-a) (b . ,c5-b)))
    (ceiling-case 'l1-find "where(…).first() over a long list (the fuse pass's find)"
-     "entry.resource.ofType(Observation).where(status = 'final').first()" 'Bundle 'loops `((a . ,l1-a) (b . ,l1-b)))
+     "entry.resource.ofType(Observation).where(status = 'final').first()" 'Bundle 'loops `((a . ,l1-a) (b . ,l1-b) (g . ,l1-g)))
    (ceiling-case 'l2-any "exists(…) over a long list (the fuse pass's any)"
-     "entry.exists(resource.ofType(Encounter).status = 'finished')" 'Bundle 'loops `((a . ,l2-a) (b . ,l2-b)))))
+     "entry.exists(resource.ofType(Encounter).status = 'finished')" 'Bundle 'loops `((a . ,l2-a) (b . ,l2-b) (g . ,l2-g)))))
 
 ;; raw : the step-d versions, by case name (JSON -> Coll)
 (provide raw-versions)

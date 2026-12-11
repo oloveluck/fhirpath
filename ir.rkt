@@ -6,7 +6,10 @@
 ;;; and run by a back end registered with fhir/ir/backend:
 ;;;   ir-tree      the reference: a match per form at every evaluation (ir/tree.rkt)
 ;;;   ir-closure   the same recursion compiled to closures once (ir/closure.rkt)
-;;;   ir-chez      the same recursion writing Racket code, compiled once to machine code (ir/chez.rkt)
+;;;   ir-chez      the closures' unboxed forms written as Racket code, compiled once to machine code
+;;;                (ir/chez.rkt): every program at once under FHIRPATH_EVALUATOR=ir-chez, or — the
+;;;                TIER, FHIRPATH_TIER=n — a program of ir-closure's that holds a loop, at its n-th
+;;;                evaluation
 ;;; Both run the catalogue's implementations (ir/catalogue.rkt: an entry per function of
 ;;; functions.rkt and per operator) and read data through the Input protocol (ir/input.rkt).
 ;;; FHIRPATH_EVALUATOR=ir-tree|ir-closure routes eval.rkt's entries (fp-eval, eval-fhirpath,
@@ -27,7 +30,7 @@
          "ir/catalogue.rkt" "ir/lower.rkt" (only-in "ir/optimize.rkt" optimize current-ir-passes)
          (only-in "ir/tree.rkt" tree-eval tree-supports?)
          (only-in "ir/closure.rkt" closure-compile closure-supports?)
-         (only-in "ir/chez.rkt" chez-compile chez-supports?)
+         (only-in "ir/chez.rkt" chez-compile chez-supports? loop-program?)
          (only-in "ir/group.rkt" share-programs))
 
 (provide (contract-out
@@ -38,7 +41,11 @@
           ;; one type, their common parts shared (ir/group.rkt), each verified and made ready; a run
           ;; gives every one a scope holding a fresh cell for each key
           [group-directs (-> (or/c 'ir-tree 'ir-closure 'ir-chez) (listof any/c) (or/c symbol? #f) (values (listof procedure?) (listof symbol?)))]
-          [ir-evaluator? (-> any/c boolean?)]))
+          [ir-evaluator? (-> any/c boolean?)]
+          ;; the tier: the evaluations after which a loop program of ir-closure's is compiled to
+          ;; machine code (#f: never, the default), and a program's entry under one
+          [current-tier-after (parameter/c (or/c exact-positive-integer? #f))]
+          [tiered-direct (-> expr-program? exact-positive-integer? procedure?)]))
 
 ;; ir-evaluator? : Any -> Boolean   a name FHIRPATH_EVALUATOR may give an IR back end
 (define (ir-evaluator? x) (and (memq x '(ir-tree ir-closure ir-chez)) #t))
@@ -107,8 +114,40 @@
   (define direct (lambda (coll e) (tree-eval x coll e)))
   (make-compiled (with-sink direct) #:direct direct))
 
+;; ---- the tier ----------------------------------------------------------------------------------
+;; Machine code for a loop (ir/chez.rkt) saves a few nanoseconds an item and costs about 5 ms to
+;; compile (measured: EXPERIMENTS.md, "Native code for loops"), so it pays only for a program that
+;; walks long lists thousands of times. OFF unless FHIRPATH_TIER=n says after how many evaluations
+;; a program that holds a loop is compiled: a process that evaluates the same expressions over
+;; large Bundles for a long time is who sets it.
+(define current-tier-after
+  (make-parameter (let ([n (string->number (or (getenv "FHIRPATH_TIER") ""))])
+                    (and n (exact-positive-integer? n) n))))
+
+;; tiered : Expr Direct Natural -> Direct   the closures for the first `after` - 1 evaluations, then
+;; the program's machine code (compiled at that evaluation, before it runs); the closures for good
+;; if compiling fails (a build with no compiler)
+(define (tiered x closures after)
+  (define left after)                             ; evaluations until it is compiled; #f once it has been
+  (define run closures)
+  (lambda (coll e)
+    (when left
+      (set! left (sub1 left))
+      (when (<= left 0)
+        (set! left #f)
+        (set! run (with-handlers ([exn:fail? (lambda (_) closures)]) (chez-compile x)))))
+    (run coll e)))
+
+;; tiered-direct : Program Natural -> Direct   a program's entry under the tier (not kept: for tests)
+(define (tiered-direct p after)
+  (define x (expr-program-expr p))
+  (tiered x (closure-compile x) after))
+
 (define (closure-compile-program p)
-  (define direct (closure-compile (expr-program-expr p)))
+  (define x (expr-program-expr p))
+  (define closures (closure-compile x))
+  (define after (current-tier-after))
+  (define direct (if (and after (loop-program? x)) (tiered x closures after) closures))
   (make-compiled (with-sink direct) #:direct direct))
 
 (register-backend! (backend 'ir-tree tree-supports? tree-compile) #:reference? #t)
@@ -143,6 +182,15 @@
   (for ([b '(ir-tree ir-closure ir-chez)])
     (check-equal? ((program-direct b (if-program #t)) (list pat) (make-env (list pat))) '(1))
     (check-equal? ((program-direct b (if-program #f)) (list pat) (make-env (list pat))) '(2)))
+  ;; the tier: a loop program's entry answers the same on its closures and, from the evaluation
+  ;; asked for on, on its machine code; a program without a loop is not tiered
+  (let* ([loop (lowered (parse-fhirpath "name.where(given.exists()).given") 'Patient)]
+         [d (tiered-direct loop 3)]
+         [want ((program-direct 'ir-closure loop) (list pat) (make-env (list pat)))])
+    (for ([k (in-range 6)]) (check-equal? (d (list pat) (make-env (list pat))) want (format "evaluation ~a" k))))
+  (parameterize ([current-tier-after 2])
+    (define plain (lowered (parse-fhirpath "name.family") 'Patient))
+    (check-eq? (program-direct 'ir-closure plain) (closure-compile (expr-program-expr plain))))
   ;; lowered once per AST and type
   (define ast (parse-fhirpath "name.given"))
   (check-eq? (lowered ast 'Patient) (lowered ast 'Patient))

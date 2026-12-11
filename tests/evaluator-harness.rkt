@@ -11,7 +11,7 @@
 ;;; run by fhir/ir/harness's `differential`, which also verifies (fhir/ir/check) the program each
 ;;; job lowers to. The caller has required the FHIR version's types.
 
-(require rackunit racket/list
+(require rackunit racket/list racket/promise
          (only-in fhir/model/node fhir? fhir-type)
          (only-in "../analyze.rkt" analyze)
          (only-in "../environment.rkt" make-env)
@@ -19,7 +19,7 @@
          (only-in fhir/result/result ok? ok-value)
          (only-in "../needs.rkt" fhirpath-needs need-met?)
          (only-in "../eval.rkt" fp-eval/tree fp-eval/compiled fp-eval/ir fhirpath-procedure/evaluator eval-fhirpath)
-         (only-in "../ir.rkt" lowered)
+         (only-in "../ir.rkt" lowered tiered-direct)
          (only-in fhir/ir/harness differential ir-case report-differences report-text)
          (only-in "../error.rkt" exn:fp? exn:fp-kind)
          (only-in fhir/ir/backend compile-program run-to-list compiled-direct)
@@ -79,7 +79,9 @@
 ;; chez-arms: ir-chez (ir/chez.rkt, the code generator) directly, through a procedure, erased, and
 ;; with every subexpression of more than two nodes compiled on its own (`current-split-size` 2:
 ;; the large-program route, which the material's programs seldom reach at the default)
-(define chez-arms '(ir-chez ir-chez-procedure ir-chez-erased ir-chez-split))
+;; ir-tier: the program's entry under ir.rkt's tier (FHIRPATH_TIER), the closures for one evaluation
+;; and its machine code from the second on: three evaluations, which must answer alike
+(define chez-arms '(ir-chez ir-chez-procedure ir-chez-erased ir-chez-split ir-tier))
 (define arms (append '(tree compiled procedure procedure-again eval-fhirpath
                        ir-tree ir-closure ir-tree-procedure ir-closure-procedure ir-closure-procedure-again ir-closure-sink
                        ir-tree-erased ir-closure-erased)
@@ -135,6 +137,13 @@
     [(ir-chez-erased)
      (outcome (lambda () (statically!) (fp-eval/ir 'ir-chez ast roots (make-env roots #:externals ext) #f)))]
     [(ir-chez-procedure) (outcome (lambda () ((procedure ast check 'ir-chez) roots ext)))]
+    [(ir-tier)
+     (define d (delay (tiered-direct (lowered ast (root-type roots)) 2)))
+     (define (once) (outcome (lambda () (statically!) ((force d) roots (make-env roots #:externals ext)))))
+     (define outcomes (list (once) (once) (once)))
+     (if (and (equal? (car outcomes) (cadr outcomes)) (equal? (cadr outcomes) (caddr outcomes)))
+         (car outcomes)
+         (list 'value (cons 'the-tier-answers-differ outcomes)))]
     [(ir-chez-split)
      (outcome (lambda ()
                 (statically!)

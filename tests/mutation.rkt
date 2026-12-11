@@ -172,37 +172,36 @@
    (mutant 'closure-find "ir/closure.rkt" "(or (for/first ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) (list x)) '()))]"
            "(or (for/last ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) (list x)) '()))]" "find the last item that holds")))
 
-;; chez-mutants : (listof Mutant)   the code generator's (ir/chez.rkt, phase 8): an operand order, an
-;; argument order, a loop's test, a register, the error rule, a split subtree's focus, a scope
+;; chez-mutants : (listof Mutant)   the code generator's (ir/chez.rkt): an operand order, an argument
+;; order, a loop's test, a register, the error rule, a closure's focus, a scope. Written for the
+;; generator as it is since it writes the unboxed forms (2026-12-11); not run (the owner stopped
+;; mutation analysis): `--check` holds each to the text it changes.
 (define chez-mutants
   (list
    (mutant 'chez-operands-reversed "ir/chez.rkt"
-           "`(let* ,(for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(gen st o c e)])"
-           "`(let* ,(reverse (for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(gen st o c e)]))"
+           "`(let* ,(for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(coll-of st (sub o))])"
+           "`(let* ,(reverse (for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(coll-of st (sub o))]))"
            "a call's operands evaluated right to left")
-   (mutant 'chez-arguments-swapped "ir/chez.rkt" "(,impl ,e ,@names)))" "(,impl ,e ,@(reverse names))))"
+   (mutant 'chez-arguments-swapped "ir/chez.rkt" "(,(const st (operation op)) ,e ,@names))))]" "(,(const st (operation op)) ,e ,@(reverse names)))))]"
            "a call's arguments given in reverse")
-   (mutant 'chez-filter-unless "ir/chez.rkt" "[(filter) (over `(for/list ([,x (in-list ,s)] [,i (in-naturals)] #:when ,run) ,x))]"
-           "[(filter) (over `(for/list ([,x (in-list ,s)] [,i (in-naturals)] #:unless ,run) ,x))]" "filter keeps what fails")
-   (mutant 'chez-any-all "ir/chez.rkt" "[(any) (over `(list (for/or" "[(any) (over `(list (for/and" "any as all")
-   (mutant 'chez-index-zero "ir/chez.rkt" "[,e2 (proj-env ,e ,x ,i)]) ,(gen st body c2 e2)))" "[,e2 (proj-env ,e ,x 0)]) ,(gen st body c2 e2)))"
+   (mutant 'chez-filter-unless "ir/chez.rkt" "`(let ([,v (if ,(at x) (cons ,x ,acc) ,acc)])" "`(let ([,v (if ,(at x) ,acc (cons ,x ,acc))])"
+           "filter keeps what fails")
+   (mutant 'chez-find-last "ir/chez.rkt" "`(if ,(at x) (list ,x) (if ,(more? rest) ,(again) '()))" "`(if ,(more? rest) ,(again) (if ,(at x) (list ,x) '()))"
+           "find answers for the last item alone")
+   (mutant 'chez-index-zero "ir/chez.rkt" "`(let* ([,c2 (list ,x)] [,e2 (proj-env ,e ,x ,i)])" "`(let* ([,c2 (list ,x)] [,e2 (proj-env ,e ,x 0)])"
            "$index always 0 in a loop")
    (mutant 'chez-total-this "ir/chez.rkt" "[(ir-var '$total _ _) `(env-total ,e)]" "[(ir-var '$total _ _) `(env-this ,e)]"
            "$total read from $this's register")
    (mutant 'chez-raising-literal "ir/chez.rkt" "(if value (const st value) `(lit->coll ,(const st lit)))" "(const st (or value '()))"
            "a literal that raises answers nothing (the error rule)")
-   (mutant 'chez-if-swapped "ir/chez.rkt" "`(if ,(gen st t c e) ,(gen st then c e) ,(gen st else c e))]"
-           "`(if ,(gen st t c e) ,(gen st else c e) ,(gen st then c e))]" "if's branches exchanged")
-   (mutant 'chez-agg-init-focus "ir/chez.rkt" "[,total ,(if init (gen st init s e) ''())])" "[,total ,(if init (gen st init c e) ''())])"
-           "aggregate's initial value read against the outer focus")
-   (mutant 'chez-lazy-reversed "ir/chez.rkt" "(set-state-operands! st (cons `[,ops (list ,@names)] (state-operands st)))"
-           "(set-state-operands! st (cons `[,ops (list ,@(reverse names))] (state-operands st)))" "a lazy operation's operands in reverse")
-   (mutant 'chez-sort-desc "ir/chez.rkt" "`(cons ,(operand st (car k)) ,(eq? (cdr k) 'desc))" "`(cons ,(operand st (car k)) ,(eq? (cdr k) 'asc))"
-           "a sort key's direction inverted")
-   (mutant 'chez-split-root "ir/chez.rkt" "`(,(const st (chez-compile x)) ,c ,e)" "`(,(const st (chez-compile x)) %c0 ,e)"
-           "a split subtree run over the program's root focus")
-   (mutant 'chez-scope-shared "ir/chez.rkt" "`(let ([,e2 (env-clone-vars ,e)]) ,(gen st body c e2))]" "`(let ([,e2 ,e]) ,(gen st body c e2))]"
-           "a scope shares its enclosing variables")))
+   (mutant 'chez-if-swapped "ir/chez.rkt" "`(if ,(gen-truth st c f e item?) ,(sub t) ,(sub el))]" "`(if ,(gen-truth st c f e item?) ,(sub el) ,(sub t))]"
+           "if's branches exchanged")
+   (mutant 'chez-closure-root "ir/chez.rkt" "`(,(const st (compile-r/fresh x item?)) ,f ,e))" "`(,(const st (compile-r/fresh x item?)) %f0 ,e))"
+           "a node left to its closure run over the program's root focus")
+   (mutant 'chez-scope-shared "ir/chez.rkt" "`(let ([,e2 (env-clone-vars ,e)]) ,(gen-r st body f e2 #f))])]" "`(let ([,e2 ,e]) ,(gen-r st body f e2 #f))])]"
+           "a scope shares its enclosing variables")
+   (mutant 'chez-equal-nothing "ir/chez.rkt" "              [(null? ,ra) '()]\n              [else ,(if lit-first?" "              [(null? ,ra) #f]\n              [else ,(if lit-first?"
+           "nothing = 'text' answers false, not nothing")))
 
 ;; phase2-mutants : -> (listof Mutant)   those of the optimization passes (fold-raising onward)
 (define (phase2-mutants) (or (memf (lambda (m) (eq? (mutant-name m) 'fold-raising)) mutants) '()))

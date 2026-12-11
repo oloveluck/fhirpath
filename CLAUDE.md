@@ -1109,3 +1109,37 @@ The first milestones of the fhir repository's `docs/ir-optimization-plan.md`, me
 - What is left of the ceiling's loop cases is closure calls (seven an item): the first place a
   code generator would pay. Floors unchanged: R5 1044/1044, R4 932/934, UCUM 573/573; tests
   3,422 -> 8,672.
+
+## Loops: two library look-ups, then machine code as an opt-in tier (2026-12-11; EXPERIMENTS.md, "Native code for loops")
+The owner asked for the plan's last step, native code for loops. Measured first, by hand
+(tests/ceiling/hand.rkt, the `g` versions: what a generator would write), the closures were not
+most of a loop's cost; two look-ups in mutable hash tables were (21 ns each in this Racket CS,
+whatever the table's size).
+- **The foundation's lazy node** keeps the fields it has read as an association list up to eight
+  fields, a mutable table past that (`fhir/serialize/from-json` `lenient-reader`, `seen-ref`,
+  `seen-set`): a field read 28.8 -> 16.3 ns; fresh resources asked every search parameter level.
+- **types.rkt**: `registry-memo` is an immutable table with the last key in front (a vector
+  replaced whole; a function that asks its own memo keeps its answers); `node-tester` keeps the
+  last node type it met; `leaf-node-type` — a type no registered type, framework type or primitive
+  is built on (`parent-types`) — is tested by the node's type alone. `type-spec` keeps its last
+  specifier.
+- **ir/closure.rkt**: `stage-of` and `pushed?` are the one statement of what a pushed source's
+  stages are (`r-stages` and ir/chez.rkt read them); a stopping loop over ONE step of an unstaged
+  value is not pushed (nothing to drain); `=`/`!=` answer nothing for nothing in place. Its
+  `for-generator` submodule is what ir/chez.rkt writes code over.
+- **ir/chez.rkt, rewritten**: `ir-chez` writes the unboxed forms as code (`gen-r`, `gen-truth`,
+  `gen-nav`/`step-of`, `gen-known-call`, `gen-logic`, `gen-loop`/`each-of` — one copy of a loop's
+  body —, `gen-stopping`) and calls ir-closure's closure for every other node (`closure-call`,
+  also past `current-split-size`, 60 nodes). `loop-program?` says which programs hold a loop it
+  writes. The boxed generator it replaces is gone.
+- **ir.rkt**: `current-tier-after` (FHIRPATH_TIER=n; #f by default), `tiered`, `tiered-direct`: a
+  loop program of ir-closure's is compiled at its n-th evaluation, the closures kept if compiling
+  fails. Off by default: compiling costs about 5 ms a program and a loop over 920 entries saves 2
+  to 3 µs an evaluation.
+- Measured: `l1` 54.5 -> 27.2–29.2 µs on closures, 26.1 as code; `l2` 17.9 -> 6.2–6.4, 4.57 as
+  code; the bench's loops workload −24%, the short-expression workloads level to −5%.
+- Held: the harness's 31 arms (five of the generator's, `ir-tier` among them) 0 differ over R4
+  and R5; generated-test 28 arms, 0 differ; unboxed-test 154,385 comparisons. tests/mutation.rkt's
+  generator mutants are rewritten for the new text (`--check`), not run.
+- Three of tests/mutation.rkt's older mutants no longer apply to their files (`--check` names
+  them: two of ir/input.rkt, one of ir/effects.rkt): left, the analysis being stopped.

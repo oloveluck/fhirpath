@@ -36,6 +36,11 @@
          "literal.rkt" "input.rkt" (only-in "tree.rkt" supports-on?))
 
 (provide closure-compile closure-supports?)
+;; what ir/chez.rkt writes its code over: the same procedures, tests and analyses, so the code it
+;; writes and the closures made here answer alike by construction wherever one stands for the other
+(module+ for-generator
+  (provide compile-r/fresh operation ev-r (struct-out done) item-body? truth-call? loop-kinds stage-of pushed?
+           plain plain-integer none))
 ;; what tests/unboxed-test.rkt holds to the catalogue's implementations, form by form
 (module+ for-test
   (provide compile-known-call compile-logic compile-exists compile-truth-of operation ev-r (struct-out done) unboxed?))
@@ -246,6 +251,15 @@
 (struct done (coll))
 (define (ev-r c coll e) (if (done? c) (done-coll c) (r->coll (c coll e))))
 
+;; compile-r/fresh : Expr Boolean -> RCompiled   compile-r, for a caller that has not come through
+;; closure-compile (which empties the tables when the registry has moved)
+(define (compile-r/fresh x item?)
+  (define now (type-registry-generation))
+  (unless (eqv? compiled-generation now)
+    (hash-clear! compiled-nodes) (hash-clear! r-env-nodes) (hash-clear! r-item-nodes) (hash-clear! item-bodies)
+    (set! compiled-generation now))
+  (compile-r x item?))
+
 ;; compile-r : Expr Boolean -> RCompiled   memoised per node and context
 (define (compile-r x item?)
   (define table (if item? r-item-nodes r-env-nodes))
@@ -404,6 +418,8 @@
        (define ra (ca f e))
        (define x (plain (single ra)))
        (cond [(string? x) (if (string=? x text) equal-answer (not equal-answer))]
+             [(null? ra) '()]                              ; nothing = anything is nothing (a where over
+                                                           ; items most of which lack the element)
              [lit-first? (impl e lit (r->coll ra))]
              [else (impl e (r->coll ra) lit)]))]
     ;; = and != of two values of one item each, both texts or both Booleans
@@ -415,6 +431,7 @@
        (define x (plain (single ra))) (define y (plain (single rb)))
        (cond [(and (string? x) (string? y)) (if (string=? x y) equal-answer (not equal-answer))]
              [(and (boolean? x) (boolean? y)) (if (eq? x y) equal-answer (not equal-answer))]
+             [(or (null? ra) (null? rb)) '()]
              [else (impl e (r->coll ra) (r->coll rb))]))]
     ;; < > <= >= of two Integers
     [((or 'fp.op.< 'fp.op.> 'fp.op.<= 'fp.op.>=) (list a b))
@@ -541,30 +558,48 @@
               (define s (r->coll (cs f e)))
               (or (for/first ([x (in-list s)] [i (in-naturals)] #:when (at x i e)) (list x)) '()))]))
 
-;; r-push-source : Expr Boolean -> RProducer | #f   `stages` over values that may stand unboxed: an
-;; RProducer is (R Env (Item -> Any) -> Void); #f unless the source has at least one stage
-(define (r-push-source source item?)
-  (define p (r-stages source item?))
-  (and (procedure? p) p))
-(define-syntax-rule (emit-all emit r)
-  (let ([v r]) (cond [(pair? v) (for-each emit v)] [(null? v) (void)] [else (emit v)])))
-(define (r-stages x item?)
-  (define (producer-of y)
-    (match (r-stages y item?)
-      ['base (define c (compile-r y item?)) (lambda (f e emit) (emit-all emit (c f e)))]
-      [p p]))
+;; A Stage is what a pushed source's outermost form does with each item of the source below it:
+;;   (list 'step Expr Step)        the step of the item (a step that has a form for one item)
+;;   (list 'of-type Expr Symbol)   the item, when it is of the known type (so the test cannot raise)
+;; stage-of : Expr -> Stage | #f
+(define (stage-of x)
   (match x
     [(ir-nav src (and step (or (step-field n _ _) (step-choice n _ _) (step-dyn n))) _)
      #:when (and (not (resource-type-name? n)) (item-step step))
-     (define st (item-step step))
-     (define p (producer-of src))
-     (lambda (f e emit) (p f e (lambda (it) (emit-all emit (st it)))))]
+     (list 'step src step)]
     [(ir-call (or 'fp.ofType 'fp.ofType/fast 'fp.op.as/fast 'fp.op.as) (list src (ir-lit (? symbol? t) _ _)) _)
      #:when (known-type? t)
-     (define p (producer-of src))
+     (list 'of-type src t)]
+    [_ #f]))
+;; pushed? : Expr -> Boolean   is a stopping loop's source run stage by stage? Not when it has no
+;; stage, and not when it is one step of a value that has none: the step's answer is the list the
+;; node holds (there is no intermediate list to save), and a loop over it stops at its answer with
+;; nothing left to read — where the pushed form went on handing every later item to a test that no
+;; longer looked at it.
+(define (pushed? source)
+  (match (stage-of source)
+    [#f #f]
+    [(list 'step src _) (and (stage-of src) #t)]
+    [_ #t]))
+
+;; r-push-source : Expr Boolean -> RProducer | #f   the stages of a pushed source over values that
+;; may stand unboxed: an RProducer is (R Env (Item -> Any) -> Void)
+(define (r-push-source source item?)
+  (and (pushed? source) (r-stages source item?)))
+(define-syntax-rule (emit-all emit r)
+  (let ([v r]) (cond [(pair? v) (for-each emit v)] [(null? v) (void)] [else (emit v)])))
+;; r-stages : Expr Boolean -> RProducer   the items of x, stage by stage down to a value compiled whole
+(define (r-stages x item?)
+  (match (stage-of x)
+    [(list 'step src step)
+     (define st (item-step step))
+     (define p (r-stages src item?))
+     (lambda (f e emit) (p f e (lambda (it) (emit-all emit (st it)))))]
+    [(list 'of-type src t)
+     (define p (r-stages src item?))
      (define of-type? (item-of-type-tester t))
      (lambda (f e emit) (p f e (lambda (it) (when (of-type? it) (emit it)))))]
-    [_ 'base]))
+    [#f (define c (compile-r x item?)) (lambda (f e emit) (emit-all emit (c f e)))]))
 
 ;; stopping-loop : Kind RProducer (Item Index Env -> Boolean) -> RCompiled   compile-stopping's loops
 (define (stopping-loop kind ps at)

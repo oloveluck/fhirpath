@@ -124,6 +124,14 @@
   (define d (program-direct 'ir-closure (lowered (job-ast j) type (map car pass-order))))
   (lambda (root ext) (d root (env root 0 '() (box (hash)) ext root))))
 
+;; native-arm : Job -> (Coll Externals -> Coll)   the same program as ir-chez writes it (ir/chez.rkt:
+;; machine code for the loops, steps and tests; the closures for the rest), an environment made per call
+(define (native-arm j)
+  (define root (job-root j))
+  (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+  (define d (program-direct 'ir-chez (lowered (job-ast j) type (map car pass-order))))
+  (lambda (root ext) (d root (env root 0 '() (box (hash)) ext root))))
+
 ;; ---- reads ------------------------------------------------------------------------------------
 ;; damaged : JSON -> JSON   an unknown key in every object
 (define (damaged x)
@@ -280,7 +288,8 @@
     (append (list (cons 'closure (run-arm (thunks closure-arm)))
                   ;; the same program's closure called directly with an environment made per call:
                   ;; what the procedure's entry (its static check, its cache of the root's type) costs
-                  (cons 'direct (run-arm (thunks direct-arm))))
+                  (cons 'direct (run-arm (thunks direct-arm)))
+                  (cons 'native (run-arm (thunks native-arm))))
             (for/list ([s (in-list (ceiling-case-steps c))])
               (cons (car s) (run-arm (thunks (lambda (j) (cdr s))))))
             (if (and raw (andmap job-json jobs))
