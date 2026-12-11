@@ -18,8 +18,10 @@
 ;;; `fp-eval` and `eval-fhirpath` run through the Core IR by default (ir.rkt: the expression lowered,
 ;;; optimized by the passes FHIRPATH_IR_PASSES names, then run by ir-closure). FHIRPATH_EVALUATOR=
 ;;; compiled runs the closure compiler above, =tree the walker, =ir-tree the IR's reference back end,
-;;; =ir-chez the IR's code generator (ir/chez.rkt: machine code); all are held equal by
-;;; tests/evaluator-test.rkt.
+;;; =ir-chez the IR's code generator (ir/chez.rkt: machine code for every program); all are held
+;;; equal by tests/evaluator-test.rkt. FHIRPATH_TIER=n keeps the default and has a program that
+;;; holds a loop compiled to machine code at its n-th evaluation (ir.rkt; off unless set: a
+;;; program costs about 5 ms to compile and a loop gains a few nanoseconds an item).
 
 (require racket/contract racket/match
          (submod "error.rkt" unchecked)
