@@ -1,0 +1,18 @@
+;; a loop's invariant kept from its first use in a run of the loop
+;; FHIRPath: name.select(%x.given)
+(pass hoist Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (each map (nav (var $focus) (field name many Patient)) $this (nav (ext x) (dyn given)))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (lazy-call fp.cells
+      (lit 'h0 Any)
+      (each map
+        (nav (var $focus) (field name many Patient))
+        $this
+        (lazy-call fp.once (lit 'h0 Any) (nav (ext x) (dyn given)))))))

@@ -1,0 +1,20 @@
+;; a filter consumed by exists() is one loop of the kind exists
+;; FHIRPath: name.where(use = %a).exists()
+(pass fuse Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (lazy-call fp.exists
+      (each filter
+        (nav (var $focus) (field name many Patient))
+        $this
+        (call fp.is-true (call fp.op.= (nav (var $focus) (field use HumanName)) (ext a)))))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (each exists
+      (nav (var $focus) (field name many Patient))
+      $this
+      (call fp.is-true (call fp.op.= (nav (var $focus) (field use HumanName)) (ext a))))))

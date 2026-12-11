@@ -1,0 +1,15 @@
+;; closed arithmetic and comparisons become their value
+;; FHIRPath: (1 + 2) * 3 = 9
+(pass fold Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (call fp.op.=
+      (call fp.op.*
+        (call fp.op.+ (lit 1 (system Integer)) (lit 2 (system Integer)))
+        (lit 3 (system Integer)))
+      (lit 9 (system Integer)))))
+
+(expect
+  (expr-program ($focus $this $index $total) (coll Any) (lit #t (system Boolean))))

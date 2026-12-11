@@ -1,0 +1,11 @@
+;; a union with nothing is the other operand (one item: no distinct)
+;; FHIRPath: 1 | {}
+(pass empties Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (call fp.op.union (let () (lit 1 (system Integer))) (let () (lit 'empty Any)))))
+
+(expect
+  (expr-program ($focus $this $index $total) (coll Any) (lit 1 (system Integer))))

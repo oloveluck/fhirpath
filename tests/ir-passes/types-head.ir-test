@@ -1,0 +1,14 @@
+;; a path's head naming the focus's type is the focus
+;; FHIRPath: Patient.name.given
+(pass types Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (nav (nav (nav (var $focus) (dyn Patient)) (field name many Patient))
+      (field given many HumanName))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (nav (nav (var $focus) (field name many Patient)) (field given many HumanName))))

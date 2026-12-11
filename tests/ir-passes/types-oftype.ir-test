@@ -1,0 +1,14 @@
+;; a type test the element's type decides is no test
+;; FHIRPath: name.ofType(HumanName).given
+(pass types Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (nav (call fp.ofType (nav (var $focus) (field name many Patient)) (lit 'HumanName Any))
+      (field given many HumanName))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (nav (nav (var $focus) (field name many Patient)) (field given many HumanName))))

@@ -1,0 +1,20 @@
+;; a filter whose first item is taken, its body pure, stops there: find
+;; FHIRPath: name.where(given.exists()).first()
+(pass fuse Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (call fp.first
+      (each filter
+        (nav (var $focus) (field name many Patient))
+        $this
+        (call fp.is-true (lazy-call fp.exists (nav (var $focus) (field given many HumanName))))))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (each find
+      (nav (var $focus) (field name many Patient))
+      $this
+      (call fp.is-true (lazy-call fp.exists (nav (var $focus) (field given many HumanName)))))))

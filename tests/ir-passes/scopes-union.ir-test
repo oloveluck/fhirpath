@@ -1,0 +1,20 @@
+;; the scopes of a union's operands that define nothing removed
+;; FHIRPath: (name | contact.name).count()
+(pass scopes Patient)
+
+(input
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (call fp.count
+      (call fp.op.union
+        (let () (nav (var $focus) (field name many Patient)))
+        (let ()
+          (nav (nav (var $focus) (field contact many Patient)) (field name PatientContact)))))))
+
+(expect
+  (expr-program ($focus $this $index $total)
+    (coll Any)
+    (call fp.count
+      (call fp.op.union
+        (nav (var $focus) (field name many Patient))
+        (nav (nav (var $focus) (field contact many Patient)) (field name PatientContact))))))
