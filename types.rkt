@@ -20,6 +20,10 @@
  (contract-out #:unprotected-submodule unchecked
   [item-is?       (-> any/c symbol? boolean?)]          ; item `is` typeSpecifier
   [item-of-type?  (-> any/c symbol? boolean?)]          ; item `as`/`ofType` (strict) typeSpecifier
+  ;; item-is? and item-of-type? for one specifier, a node's answer remembered by its type (the
+  ;; catalogue's variants, ir/variants.rkt; the closure back end's type filters)
+  [item-is-tester      (-> symbol? (-> any/c boolean?))]
+  [item-of-type-tester (-> symbol? (-> any/c boolean?))]
   [known-type?    (-> symbol? boolean?)]                ; is this typeSpecifier a real FHIR/System type?
   ;; the range is checked as a list only: the chain is remembered, and checking every symbol of it
   ;; on every call was a tenth of the static pass
@@ -136,6 +140,27 @@
 (define (item-is? item typesym) (item-matches? item typesym fhir-ancestors))
 ;; as()/ofType() use STRICT ancestry (no primitive-derivation edge)
 (define (item-of-type? item typesym) (item-matches? item typesym fhir-ancestors-strict))
+
+;; node-tester : (Item Symbol -> Boolean) -> (Symbol -> (Item -> Boolean))   the same test for one
+;; specifier, its answer for a node remembered by the node's type: of a node (no System value, no
+;; primitive struct) item-matches? asks only `item-fhir-type`, which is the node's type, and the
+;; ancestry, which is the registry's. The table is the registry's as it is when the tester is made
+;; (registry-memo): a tester is made for a call, or for a compiled program, which is made again
+;; when the registry moves (ir/closure.rkt). Anything else is asked each time
+(define (node-tester match?)
+  (define by-specifier (registry-memo (lambda (_) (make-hasheq))))
+  (lambda (typesym)
+    (define table (by-specifier typesym))
+    (lambda (item)
+      (cond
+        [(fhir? item)
+         (define ft (fhir-type item))
+         (define known (hash-ref table ft none))
+         (cond [(eq? known none) (define v (match? item typesym)) (hash-set! table ft v) v]
+               [else known])]
+        [else (match? item typesym)]))))
+(define item-is-tester (node-tester (lambda (i t) (item-is? i t))))
+(define item-of-type-tester (node-tester (lambda (i t) (item-of-type? i t))))
 
 ;; item-matches? : Item Symbol (Symbol -> (listof Symbol)) -> Boolean
 (define (item-matches? item typesym anc)

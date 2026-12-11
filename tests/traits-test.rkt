@@ -38,6 +38,7 @@
          fhir/ir/catalogue
          (only-in fhir/ir/check dialect-literals)
          (only-in "../ir/catalogue.rkt" implementation-of fhirpath-dialect causes)
+         (only-in "../ir/variants.rkt" variant-of)
          (only-in "../environment.rkt" make-env)
          (only-in "../error.rkt" exn:fp?)
          (only-in "../eval.rkt" fp-eval/tree)
@@ -96,7 +97,7 @@
 ;; domain : OpEntry LitKind -> (listof Coll)   a symbol is a type name for a type operator (the
 ;; parser's: any name), an error kind for fp.fail
 (define (domain e k)
-  (hash-ref literal-operands (if (and (eq? k 'symbol) (memq (op-entry-id e) '(fp.op.is fp.op.as))) 'type-name k)))
+  (hash-ref literal-operands (if (and (eq? k 'symbol) (memq (op-entry-id e) '(fp.op.is fp.op.as fp.op.is/fast fp.op.as/fast))) 'type-name k)))
 ;; literal-at : OpEntry Natural Natural -> LitKind | #f   operand i of n
 (define (literal-at e i n)
   (define spec (assq (op-entry-id e) (dialect-literals fhirpath-dialect)))
@@ -358,6 +359,19 @@
      (printf "    (~a times)\n" (hash-ref counts (list (car v) (cadr v) (list-ref v 4))))
      (display (show v)))
    (check-equal? (length violations) 0 "a trait the catalogue declares does not hold")
+   ;; a variant (ir/variants.rkt) answers what its base answers: the same value or the same error,
+   ;; over operands drawn as for its traits (twice each, so a remembered answer is asked too)
+   (define variant-differences
+     (for*/list ([e (in-list fhirpath-entries)]
+                 [v (in-value (variant-of (op-entry-id e)))] #:when v
+                 [_ (in-range (* 10 samples))]
+                 [ops (in-value (operands e (pick (arities e))))]
+                 [out (in-value (call e (implementation-of (op-entry-id e)) ops))]
+                 #:unless (and (same-outcome? out (call e (implementation-of v) ops))
+                               (same-outcome? out (call e (implementation-of v) ops))))
+       (list v ops)))
+   (printf "  variants: ~a differ from their bases\n" (length variant-differences))
+   (check-equal? variant-differences '() "a variant answers otherwise than its base")
    ;; planted wrong traits are found: each property can fail
    (define (planted id f)
      (define e (op-entry-named id))

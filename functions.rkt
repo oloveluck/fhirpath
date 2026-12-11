@@ -25,7 +25,7 @@
          (only-in fhir/model/base primitive-type? element-extension element-id)
          (only-in (submod "value.rkt" unchecked) item->system item-fhir-type item-system-type value-less? fp-quantity fp-quantity?
                   fp-quantity-value fp-quantity-unit fp-quantity-calendar? fp-long fp-long? fp-long-v as-decimal)
-         (only-in (submod "types.rkt" unchecked) item-is? item-of-type? known-type? type-info-of)
+         (only-in (submod "types.rkt" unchecked) item-is? item-of-type? known-type? type-info-of item-of-type-tester)
          (only-in (submod "value.rkt" unchecked) typeinfo)
          (only-in (submod "navigate.rkt" unchecked) node-children navigate element-name-of)
          (only-in (submod "equality.rkt" unchecked) member=? distinct=)
@@ -61,7 +61,7 @@
 (module+ unchecked
   (provide (struct-out fn) function-entry function-names call-problem
            as-sys str1 proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs
-           of-type-core is-core as-core))
+           of-type-core of-type-core/fast is-core as-core))
 
 ;; ---- dispatch -------------------------------------------------------------------------------
 (struct fn (proc lazy? min max) #:transparent)
@@ -415,6 +415,8 @@
 (def! 'as     #:lazy? #t #:min 1 #:max 1 (lambda (s a e ev) (as-core s (ast->type/maybe (car a)))))
 ;; of-type-core / is-core / as-core : Coll Symbol|#f -> Coll   ofType(t), is(t), as(t)
 (define (of-type-core s t*) (let ([t (checked-type t*)]) (filter (lambda (x) (item-of-type? x t)) s)))
+;; of-type-core/fast : the same, a node's answer remembered by its type (the catalogue's variant)
+(define (of-type-core/fast s t*) (let ([t (checked-type t*)]) (if (null? s) '() (filter (item-of-type-tester t) s))))
 (define (is-core s t)
   (unless t (fp-error 'semantic "expected a type specifier"))
   (define x (sing s))

@@ -242,3 +242,239 @@ over every value kind and its edges). 26 killed of 26 non-equivalent: 100%.
 |---|---|---|---|---|
 | 1 | with the passes, ir-closure can be the default: level where the closure compiler is fastest, faster elsewhere | every package's suite and whole commands, best of three | every suite passes once one defect of the fold is fixed (a selector taken for a constant); the R4 suite 516 → 494 ms, the R5 suite 673 → 727 ms (its expressions are each run once), `raco fsh check` on mCODE and US Core's and IPS's examples validated level, a process's start the same | yes (owner's decision) |
 | 2 | a new expression's passes are mostly contract checking between the foundation's IR modules and fhirpath's passes (the effects table is a procedure asked at every node; `map-children` takes one) | the 1,584 distinct (expression, type) pairs of the suites, search parameters and constraints, lowered and optimized once each | the passes 59 → 16 ms (types 13 → 2, fold 21 → 7, scopes 13 → 2, fuse 13 → 2); a sampling profile had 60% of the time in racket/contract's frames | yes (`unchecked` submodules of fhir/ir/effects, passes and address) |
+
+## A native back end: the ceiling, measured before building (2026-12-10; docs/core-ir.md phase 8)
+
+The plan's phase 8 is a back end that compiles an IR program to machine code: ir-closure's
+recursion writing Racket code instead of closures, `eval`ed once (Chez compiles it). What such a
+generator can remove is what ir-closure pays for being closures — the call from one node's closure
+to its operand's, the arguments passed, the free variables read — and nothing of what the
+operations do (navigation, lazy reads, the runtime algebra, allocation in loops). Estimated first,
+on tests/bench.rkt's workloads with every pass (the machine shared with two other agents; each
+number below from one process):
+
+- **How many closure calls an evaluation makes** (a counting copy of ir/closure.rkt over the
+  bench's programs): search 0.8 a job (1.3 an evaluation the store runs), constraints 5.4, the
+  suite 2.9, union-search 13.8, loops 31.6 (plus 4.4 loop-body calls).
+- **What one call costs that one lambda would not**: eight nested closures of ir-closure's shape
+  (`(lambda (coll e) (impl e (c coll e)))`) against the same eight calls written in one `eval`ed
+  lambda: 1.1 ns a closure call (21.3 against 12.6 ns, least of five, ten million each).
+- **So the expected gain**: search ~1.4 ns of 211 (0.7%), constraints ~6 of 772 (0.8%), the suite
+  ~3 of 1,020 (0.3%), union-search ~15 of 1,000 (1.5%), loops ~35 of 9,200 (0.4%) — under this
+  machine's spread (~7%).
+- **An upper bound**: a sampling profile of ir-closure puts 5–10% of the samples in ir/closure.rkt's
+  frames (union-search 22%), but a frame there also carries its operands' and its operations' leaf
+  work (a leaf procedure pushes no frame of its own: Racket CS's sampler charges its caller), and
+  the loops' allocation, which generated code still does. The time is elsewhere: navigation and
+  node reads (search, constraints), equality and values (loops: 77% in value.rkt and equality.rkt),
+  the operators (union-search: 15% in operators.rkt).
+- **What compiling costs**: `eval` of a generated `(lambda (k …) (lambda (coll e) …))` takes
+  0.4 ms for one node, 0.7 for three, 1.3 for ten, 2.8 for forty. At ~1 ns saved a closure call,
+  an expression earns back its compilation after 0.4 to 3 million closure calls — for a search
+  branch (~1.3 calls an evaluation) half a million evaluations.
+- Also measured: generated code that names a struct accessor imported by the namespace it is
+  `eval`ed in (a namespace anchor of the generator's module) gets it inlined (5.1 ns for three
+  accessor calls and a list, as module code), where an accessor passed as a constant is a call
+  (9.9 ns). A generator should name the runtime, and pass only what has no name (an operation's
+  implementation, a navigator, a literal's value).
+
+The estimate leaves no room for speed. It is built anyway, small, as an opt-in back end
+(`FHIRPATH_EVALUATOR=ir-chez`), because phase 8 is also there to prove the boundary (a back end
+that writes code, held by the same harness) and because an estimate is not a measurement: the
+generated code is timed against ir-closure on the same bench below, in one process.
+
+### What was built, and what it measured
+
+`ir/chez.rkt` (`ir-chez`; `FHIRPATH_EVALUATOR=ir-chez`, opt-in): ir-closure's recursion as a
+generator — a node's clause writes the code (operands in a `let*`, in order, then the operation;
+a loop the same `for` form the other back ends run; a lazy operation's operands, a sort's keys and
+a selector's elements written once beside the entry as procedures), constants named and passed in,
+the runtime named (eval'd in the module's own namespace), the same implementations ir-closure
+calls. One `eval` a program; a subexpression of more than `current-split-size` (150) IR nodes is
+compiled on its own and called as a constant, so no form reaches PLT_CS_COMPILE_LIMIT (above it
+Racket CS interprets).
+
+| workload | ir-closure | ir-chez | compiling one program (ir-chez; ir-closure < 0.01 ms) |
+|---|---|---|---|
+| search | 0.187 | 0.192 | 0.50 ms (551 programs, the longest 2.7) |
+| constraints | 0.745 | 0.719 | 2.2 ms (183, 10.3) |
+| suite | 1.128 | 1.289 | 0.39 ms (919, 5.1) |
+| union-search | 0.943 | 0.964 | 5.4 ms (118, 40.2) |
+| loops | 9.360 | 9.252 | 2.1 ms (21, 4.5) |
+
+(least µs an evaluation, every pass, 25 rounds of 20 passes, five alternations in one process;
+the machine shared, load 2–3. Repeated later, the load never below 2.7 while the other agents
+worked: search 0.230 / 0.202, constraints 0.692 / 0.745, suite 1.074 / 1.128, union-search 0.921
+/ 0.964, loops 9.145 / 9.252 — level everywhere, the suite 5% apart this time.) As estimated: level, within the spread, on four workloads — and
+slower on the suite. That one was looked into (scratchpad `perprog.rkt`): each of the suite's 919
+programs run alone in a loop is as fast either way (1,075 against 1,085 ms over all), but run one
+after another, as the suite runs them, generated code is 11% slower (198 against 178 ms). A
+closure back end runs a few dozen code bodies whatever the program; a generator gives every
+program code of its own, and a workload of many short programs pays for the spread in the
+instruction cache and the branch predictor. Whole commands pay the compiler: `raco fhirpath
+--tck r5` 0.63 → 1.47 s, `--tck r4` 0.49 → 1.22 s (nearly every expression run once). With nothing
+saved an evaluation, no expression earns its compilation back, so tiering (closures first, code
+after N runs) is not built: there is nothing for the second tier to win.
+
+Kept, opt-in, held by the harness (it proves the boundary: a back end that writes code, behind the
+same interface, held to the same answers); the default stays ir-closure. Where native code could
+pay is where the closure back end leaves work that only whole-program code can remove — an
+operation's implementation inlined into its call (the catalogue's procedures are opaque here),
+`$this`/`$index` kept in registers instead of an environment a loop allocates for each item, a
+navigation step specialised to its field — and each of those is a change to what the operations
+are, not to how a program is dispatched.
+
+## The ceiling of generated code (2026-12-10)
+
+ir-chez was level with ir-closure because a closure call is not where the time is. So: how fast
+is the best code a generator COULD write? Measured by writing it by hand for twelve expressions
+of the bench's workloads and two groups (`tests/ceiling/hand.rkt`; `tests/ceiling/ceiling.rkt
+check` holds every version to the walker, and its reads to the default evaluator's; `racket
+tests/ceiling/ceiling.rkt` times them; not run by `raco test`).
+
+**The expressions, and why each** (every job of the workload whose expression it is, over US
+Core's examples; the loops' Bundle of 920 entries):
+- search: `Observation.code` (a token: one field, the commonest branch), `Observation.subject.where(resolve()
+  is Patient)` (a reference: a filter calling resolve() and a type test), `Observation.effective`
+  (a date: a choice element, every member read), `Observation.component.value as Quantity` (a
+  choice inside a loop, then a type), the multi-base Patient expression whole (30 branches, of
+  which the types pass leaves one);
+- constraints: obs-6 `dataAbsentReason.empty() or value.empty()` (a short-circuiting or),
+  obs-7 `value.empty() or component.code.where(coding.intersect(%resource.code.coding)
+  .exists()).empty()` (where/exists over a nested path, intersect, an external), que-12
+  `(enableWhen.count() > 2) implies enableBehavior.exists()` (implies, at a backbone element),
+  `name.matches('[A-Z]([A-Za-z0-9_]){0,254}')` (a regular expression), bdl-3 `entry.all(…
+  %resource.type …)` over the Bundle (all(), an external in every test);
+- loops: `entry.resource.ofType(Observation).where(status = 'final').first()` (find) and
+  `entry.exists(resource.ofType(Encounter).status = 'finished')` (any).
+Groups: the 36 search branches of an Observation in one function walking the resource once, and
+its 7 root constraints in one function (`contained` read once).
+
+**Exact semantics, and how it is held.** Same answers and same errors (message and kind) as the
+walker on every job: 0 differ, every arm and every group slot. Same READS as the default
+evaluator (a choice reads all its members; a loop whose source is built whole reads every item's
+field even after the answer is known; `exists` tests every item, `any`/`find` stop): each arm run
+on a copy of the resource with an unknown key in every JSON object, read afresh, its
+`node-drops` the default's — 0 differ. The raw-JSON versions are NOT the same semantics, and the
+check shows it: an Observation whose dataAbsentReason is a text (dropped by the lenient read)
+is `true` to the walker and `false` to the raw version.
+
+**The steps**: `direct` — the same closures called without the procedure around them (its
+static check, its per-type cache, the environment); `a` — push fusion: one loop, no intermediate
+list, every operation still the catalogue's procedure; `b` — plus specialization: fields by key
+from nodes the types prove, single values unwrapped, string=?/eq? where the type is known, a
+loop-invariant computed at its first use and kept, an environment only when an operation needs
+one; `c` — a group in one function; `d` — the raw JSON's keys; `cold` — a fresh lenient read of
+the resource for every run (as a store meets a resource to index it), then closure or b.
+
+| expression | closure µs | direct | a | b | d | cold: read / closure / b |
+|---|---|---|---|---|---|---|
+| s1 token | 0.166 | 1.17x | 1.21x | 1.21x | | |
+| s2 reference | 0.437 | 1.07x | 1.09x | 1.10x | | |
+| s3 date | 0.306 | 1.08x | 1.09x | 1.30x | | |
+| s4 component.value as Quantity | 0.984 | 1.02x | 1.00x | 1.70x | | |
+| s5 multi-base union | 1.548 | 1.00x | 3.79x | 3.79x | | |
+| c1 obs-6 | 0.200 | 1.22x | 1.29x | 1.52x | 1.66x | 0.71 / 0.89 / 0.80 |
+| c2 obs-7 | 0.713 | 1.07x | 1.11x | 1.69x | | |
+| c3 que-12 | 0.302 | 1.18x | 1.26x | 2.05x | | |
+| c4 matches | 0.511 | 1.16x | 1.14x | 1.16x | | |
+| c5 bdl-3, 920 entries | 681 | 0.98x | 1.12x | 15.3x | 92x | 0 / 926 / 259 (d 7.4) |
+| l1 where(…).first() | 83.8 | 1.00x | 3.07x | 4.60x | | |
+| l2 exists(…) | 24.5 | 1.01x | 1.09x | 7.78x | 4.38x | 0.35 / 215 / 183 (d 5.6) |
+| g1 36 search branches | 3.49 a resource | | | c 1.49x | | |
+| g2 7 constraints | 1.64 a resource | | | c 2.32x | | |
+
+(least µs an evaluation — the loops' and bdl-3's one evaluation is of the whole Bundle — 25 rounds
+of ~100 ms, five alternations, every arm of a row in one process; the machine shared, load 3–4.
+Repeated at load 2.8–3.0, the lowest the session saw: every factor within 0.1x of these, but g1
+1.68x and bdl-3's b 16x.)
+
+**What carries it:**
+- **The entry** (closure → direct): 7–22% on one-step expressions — the procedure's check and
+  cache and the environment it makes; none on long loops. A leaner entry needs no generator.
+- **Fusion** (a): nothing on short paths; 3x on `where(…).first()` over a long list (the source
+  lists — 920 resources, then the Observations — are no longer built). And 3.8x on the multi-base
+  expression — but that is not fusion: 29 of its 30 branches are `filter` loops over nothing that
+  the fold pass leaves in place, each made into a list and united; a pass that folds a loop over
+  nothing and a union with `{}` gets it, in the closure back end.
+- **Specialization** (b): 1.3–2x on most constraints and choice reads (fields by key, Booleans
+  and strings compared directly, no singleton lists), 7.8x on `exists(resource.ofType(Encounter)
+  .status = 'finished')` (ofType of a resource type nothing derives from is a type check; `=` of a
+  code and a text is string=?), 15x on bdl-3 — and there most of it is ONE idea: `%resource.type
+  = 'batch' or …` holds the same in every item, and computed at the first item (its error raised
+  there, as it is there) and kept, 920 × 3 generic comparisons become one. That is the loop
+  invariant the optimization pass declined to hoist ("it would take a binding evaluated at its
+  first use"): it is worth building, as an IR form both back ends run.
+- **Groups** (c): 1.5x for the 36 search branches, 2.3x for the 7 constraints (five of them start
+  from `contained`, which is read once and answers them when empty). A consumer that runs every
+  branch of a type (a store indexing, the validator) gains; it needs an entry that takes a set of
+  expressions, not a code generator.
+- **Raw JSON** (d): little or worse when the nodes are warm (l2: 4.4x where b is 7.8x — reading a
+  key of a JSON object costs more than a field already read), large when they are cold — a
+  first read of a resource is most of a cold evaluation (c1: 0.71 of 0.89 µs; l2: the 920
+  entries' nodes, 215 µs of which d needs none: 5.6 µs, 33x faster than cold b; bdl-3 35x). But it
+  changes the answer whenever a value the lenient read would drop is present (shown above), and
+  the unread notes would have nothing to record: to keep the semantics it must check that each
+  value it reads is valid FHIR, which is part of what a node read costs.
+
+**What to build, from these numbers**: not machine code. In order of what they pay: (1)
+hoisting a loop invariant through a binding evaluated at its first use (bdl-3 15x; any constraint
+that compares `%resource` inside a loop over a Bundle); (2) the fold pass reaching loops over
+nothing and unions with `{}` (multi-base expressions 3.8x: a store indexes them whole); (3)
+specialized operations chosen by the types pass — `=` of a code with a text, ofType of a type
+with no subtypes, a Boolean compared to a Boolean — as catalogue variants the closure back end
+selects (1.3–8x per-item on loops and constraints); (4) fusion of a source pipeline into a
+stopping consumer (`find`, `any`) so the source list is not built (3x on long lists); (5) a
+group entry for consumers that run every expression of a type (1.5–2.3x); (6) a lean procedure
+entry (up to 1.2x on one-step expressions); (7) raw JSON only for predicates on cold data, and
+only with a validity check, measured again with it. Ahead-of-time and tiered native code: no —
+each step above is a transformation of the program, which the closure back end runs as well
+as Chez runs the same transformation written by hand (ir-chez, above: level).
+
+## The ceiling's recommendations, built (2026-12-11)
+
+The ceiling's list, items (1)–(6), each built as an IR pass, a form or an entry the closure back end
+runs, measured before it was kept. Every number here is the least of many rounds, the arms
+alternated in one process (or, where the switch is per process, in alternate processes), CPU time
+outside collection, on a machine shared with other agents' builds (load 1.0–3.0; the bench's
+rounds of ~2 ms make its timer step ~0.05 µs on search, so differences under ~5% there are noise).
+
+**How often each pass changes a program** (distinct expression and root type, scratch count over
+the bench's material): empties 0 of 492 search, 100 of 118 union-search, 0 of 183 constraint, 1
+of 910 suite programs; variants 37, 24, 1, 6; hoist 0, 0, 31, 1.
+
+| workload, least µs | compiled | phase 2's passes | + empties | + variants | + hoist | all (+ lean entry in every IR arm) |
+|---|---|---|---|---|---|---|
+| search | 0.192 | 0.192 | 0.221 | 0.226 | 0.216 | 0.221 |
+| constraints | 0.825 | 0.825 | 0.825 | 0.825 | 0.852 | 0.745 |
+| suite | 1.557 | 0.967 | 1.020 | 1.074 | 1.020 | 0.967 |
+| union-search | 4.143 | 0.986 | 0.899 | 1.074 | 0.943 | 0.811 |
+| loops | 9.467 | 9.064 | 9.010 | 9.225 | 8.553 | 8.445 |
+
+(the per-alternation leasts of search, constraints and suite overlap across every arm; union-search
+and loops move.) The ceiling's cases, closure arm, before -> after: s5 the multi-base union 1.548
+-> 0.432 µs (b 0.405); c5 bdl-3 over 920 entries 681 -> 110 µs (b 48); l1 `where(…).first()` 83.8
+-> 45.9 µs (b 17); l2 `exists(… = 'finished')` 24.5 -> 26.5 (level: its gap to b, 8x, is `=` and
+the field reads, which no variant built here specializes); s4 0.984 -> 0.936, c2 0.713 -> 0.773
+(noise).
+
+- **(1) hoist**: alone, loops −6% (9.06 -> 8.55), bdl-3 6.2x; nothing elsewhere. Kept.
+- **(2) empties**: alone, union-search −9% (the bench's), the ceiling's s5 3.6x. Kept.
+- **(3) variants**: alone, level on the bench (a type test of a few items costs little either way);
+  2.5 against 24.5 ns an item measured directly, l2 24 -> 21 µs before the streaming change. Kept
+  (no workload slower beyond the timer's step; the traits test holds it).
+- **(4) a stopping consumer pulls its source**: l1 1.8x; not a pass (the closure back end compiles
+  `any`/`find` over a pipeline of steps and type filters that way). Kept.
+- **(5) the group entry**: search groups 1.31x, under the Needs a store applies 1.18x (about 2 µs of
+  a resource's ~74 µs of index extraction), constraint groups 0.96x. Built and tested (0 differ, the
+  reads too), not wired into a consumer: a store would gain under 3%, the validator nothing.
+- **(6) the lean entry**: constraints 0.799 -> 0.719, suite 1.074 -> 0.967, search 0.197 -> 0.187
+  (four process pairs, `FHIRPATH_EXPERIMENT_OFF=LEAN_ENTRY`). The ceiling's closure/direct gap on
+  one-step expressions 1.16–1.25x -> 1.13–1.21x; of the ~25 ns left, 15 are fhir's contracted
+  `type-registry-generation` (0.7 ns uncontracted). Kept.
+- Whole commands level: `raco fhirpath --tck r5` 616–648 ms (phase 2's passes: 624–640), `--tck
+  r4` 480–494 (473–498), `raco fsh check` on mCODE 2.15–2.20 s (2.18–2.23).
+
+Found by the gates: the hoist's first cut keyed every invariant of a loop alike (a second invariant
+answered the first's value; one of 5,000 generated expressions); and generated-test meeting a
+second's tick in `now()` between two arms (now asked again).

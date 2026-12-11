@@ -9,14 +9,14 @@
          "parser/ast.rkt"
          (only-in (submod "environment.rkt" unchecked) env-clone-vars)
          (only-in (submod "value.rkt" unchecked) item->system fp-long)
-         (only-in (submod "types.rkt" unchecked) item-is? item-of-type? known-type?)
+         (only-in (submod "types.rkt" unchecked) item-is? item-of-type? known-type? item-is-tester item-of-type-tester)
          (only-in (submod "decimal.rkt" unchecked) parse-decimal integer->decimal)
          (only-in (submod "quantity.rkt" unchecked) make-quantity)
          (only-in (submod "temporal-ops.rkt" unchecked) parse-fp-date parse-fp-datetime parse-fp-time calendar-problem)
          (only-in "selector.rkt" new-instance))
 
 ;; Not contracted: the package's evaluators are its only callers.
-(provide lit->coll eval-typeop item->system-1 index-of-coll new-instance*)
+(provide lit->coll eval-typeop eval-typeop/fast item->system-1 index-of-coll new-instance*)
 
 ;; new-instance* : Symbol (listof (cons name (Coll Env -> Coll))) Coll Env -> Coll   an instance
 ;; selector over the input, each element's value by its evaluator
@@ -29,14 +29,19 @@
                               (cons (car el) ((cdr el) coll (env-clone-vars e)))))]))
 
 ;; is/as as operators: `expr is Type` -> boolean ; `expr as Type` -> filtered
+;; eval-typeop/fast : the same, a node's answer remembered by its type (types.rkt node-tester)
 (define (eval-typeop op coll type)
+  (typeop op coll type (lambda (t) (lambda (x) (item-is? x t))) (lambda (t) (lambda (x) (item-of-type? x t)))))
+(define (eval-typeop/fast op coll type) (typeop op coll type item-is-tester item-of-type-tester))
+;; typeop : Symbol Coll Symbol (Symbol -> Item -> Boolean) (Symbol -> Item -> Boolean) -> Coll
+(define (typeop op coll type is-tester of-type-tester)
   (case op
     [(is) (cond [(null? coll) '()]
                 [(not (null? (cdr coll))) (fp-error 'execution "is on multiple items")]
-                [(known-type? type) (list (item-is? (car coll) type))]
+                [(known-type? type) (list ((is-tester type) (car coll)))]
                 [else (list #f)])]                                  ; unresolvable type -> false
     [(as) (unless (known-type? type) (fp-error 'semantic (format "unknown type ~a" type)))
-          (filter (lambda (x) (item-of-type? x type)) coll)]))
+          (filter (of-type-tester type) coll)]))
 
 (define (item->system-1 coll)
   (cond [(null? coll) 'empty] [(null? (cdr coll)) (item->system (car coll))]

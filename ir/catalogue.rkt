@@ -30,7 +30,8 @@
          (submod "../error.rkt" unchecked)
          (submod "../functions.rkt" unchecked)
          (only-in (submod "../operators.rkt" unchecked) apply-binop apply-unary)
-         (only-in "../runtime.rkt" eval-typeop index-of-coll))
+         (only-in "../runtime.rkt" eval-typeop eval-typeop/fast index-of-coll)
+         (only-in (submod "../environment.rkt" unchecked) env-vars))
 
 (provide fhirpath-backends fhirpath-dialect truth-op causes binary-operators implementation-of operator-id function-id)
 
@@ -45,7 +46,8 @@
 (define truth-op 'fp.is-true)
 (define literal-operands
   '((fp.ofType (1 . type)) (fp.is (1 . type)) (fp.as (1 . type)) (fp.op.is (1 . symbol)) (fp.op.as (1 . symbol))
-    (fp.fail (-2 . symbol) (-1 . string))))
+    (fp.fail (-2 . symbol) (-1 . string)) (fp.cells (0 . symbol)) (fp.once (0 . symbol))
+    (fp.ofType/fast (1 . type)) (fp.op.is/fast (1 . symbol)) (fp.op.as/fast (1 . symbol))))
 (define fhirpath-dialect (dialect 'fhirpath truth-op literal-operands))
 
 ;; binary-operators : the operators of operators.rkt's apply-binop (and/or are lazy: short-circuit)
@@ -286,6 +288,49 @@
            (lambda (e . colls)
              (define n (length colls))
              (fp-error (car (list-ref colls (- n 2))) (car (list-ref colls (- n 1))))))
+
+;; ---- variants (ir/variants.rkt) -----------------------------------------------------------------
+;; An operation the same as another — the same operands, answers, errors and traits (the entry is
+;; the base's under another id: tests/traits-test.rkt holds it as it holds every entry) — done
+;; another way. The variants pass puts one where the base stands.
+;;   fp.ofType/fast fp.op.is/fast fp.op.as/fast   a node's answer remembered by its type
+;;                                                (types.rkt node-decider)
+(define (variant! base id proc)
+  (register! (struct-copy op-entry (op-entry-named base) [id id]) proc))
+(variant! 'fp.ofType 'fp.ofType/fast (lambda (e s tc) (of-type-core/fast s (car tc))))
+(variant! 'fp.op.is 'fp.op.is/fast (lambda (e x tc) (eval-typeop/fast 'is x (car tc))))
+(variant! 'fp.op.as 'fp.op.as/fast (lambda (e x tc) (eval-typeop/fast 'as x (car tc))))
+
+;; ---- a value kept from its first use (ir/hoist.rkt) ---------------------------------------------
+;; fp.cells K Y   Y, run in a scope holding a fresh empty cell under the key K (a literal Symbol: an
+;;                environment's own variables are named by strings, so no name a program defines is
+;;                K). The hoist pass puts it around a loop: one cell for each run of the loop.
+;; fp.once K X    X's value: the cell under K holds it once X has answered (computed at its first
+;;                use, its error raised there, as it is there; never computed when nothing uses it);
+;;                with no such cell, X itself. Both are X's (Y's) own answer whatever the cells hold,
+;;                so their traits claim nothing; the hoist pass uses them only where X answers the
+;;                same at every use (tests/optimize-test.rkt, the evaluator harness's hoist arms).
+;; The cell is put in the scope Y runs in and taken out after: Y's own definitions (a defineVariable
+;; in a loop's source) stay where they were made, as without the cell. The scopes Y opens (each item
+;; of a loop, a union operand) copy the scope's table, so they hold the same cell.
+(define (cell-of e key) (hash-ref (unbox (env-vars e)) key #f))
+(register! (make-op-entry 'fp.cells #:min 2 #:max 2 #:lazy? #t #:effects '(pure) #:spec "ir/hoist.rkt"
+                          #:owner 'fhirpath #:traits (traits 'none 'unstated '() #f #f))
+           (lambda (operands coll e ev)
+             (define key (car (ev (car operands) coll e)))
+             (define scope (env-vars e))
+             (set-box! scope (hash-set (unbox scope) key (box #f)))
+             (define v (ev (cadr operands) coll e))
+             (set-box! scope (hash-remove (unbox scope) key))
+             v))
+(register! (make-op-entry 'fp.once #:min 2 #:max 2 #:lazy? #t #:effects '(pure) #:spec "ir/hoist.rkt"
+                          #:owner 'fhirpath #:traits (traits 'none 'unstated '() #f #f))
+           (lambda (operands coll e ev)
+             (define cell (cell-of e (car (ev (car operands) coll e))))
+             (cond [(and cell (unbox cell)) => values]
+                   [else (define v (ev (cadr operands) coll e))
+                         (when cell (set-box! cell v))
+                         v])))
 
 (module+ test
   (require rackunit (only-in (submod "../environment.rkt" unchecked) make-env)

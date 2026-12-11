@@ -951,3 +951,121 @@ unless `FHIRPATH_EVALUATOR` names another (`compiled` the closure compiler, `tre
   (nearly every expression run once), `raco fsh check` on mCODE 2,153 / 2,164 ms, US Core's and
   IPS's examples validated 5.7-6.1 s either way, `raco fml --tck` and `raco sql-on-fhir tck` level;
   a process's start the same (460-490 ms).
+
+## A native back end (2026-12-10; the fhir repository's `docs/core-ir.md`, phase 8 brought forward)
+The plan's first back end that compiles an IR program to machine code, built for FHIRPath alone to
+see whether native code pays before the other languages arrive. It does not, and it is kept opt-in.
+- **Measured first** (EXPERIMENTS.md, "A native back end"): a code generator removes only what
+  ir-closure pays for being closures. A counting copy of ir/closure.rkt over the bench's programs:
+  1.3 closure calls an evaluation (search), 5.4 (constraints), 2.9 (suite), 13.8 (union-search),
+  31.6 (loops); a call one lambda would not make costs 1.1 ns; so 0.3–1.5% to win, under this
+  machine's spread. The time is in navigation, node reads, equality and values. `eval` of
+  generated code costs 0.4–3 ms a program.
+- **`ir/chez.rkt`** (`ir-chez`, `FHIRPATH_EVALUATOR=ir-chez`; registered in ir.rkt, routed by
+  eval.rkt): ir-closure's recursion writing code — `chez-code : Expr -> (values Code Consts)`, a
+  maker `(lambda (k …) (let* (operand …) (lambda (%c0 %e0) body)))` `eval`ed in the module's own
+  namespace (a namespace anchor: the runtime it names — env accessors, proj-env, sort, `for` — is
+  known to the compiler; struct accessors are inlined, where passed as constants they would be
+  calls) and applied to the constants with no name (implementations, navigators, literal values).
+  The rules are ir-closure's: writing never raises; operands in order in a `let*`, then the same
+  procedure ir-closure calls (`operation-for 'ir-closure`); a loop the same `for` form; a raising
+  literal raises when it runs, each time; registers, never names; a lazy operation's operands, a
+  sort's keys and a selector's elements written once beside the entry as procedures. A
+  subexpression of more than `current-split-size` (150) IR nodes is compiled on its own and called
+  as a constant (Racket CS interprets a form above PLT_CS_COMPILE_LIMIT); one Compiled per node and
+  split size, emptied when the registry moves.
+- **Measured after** (tests/bench.rkt, `BENCH_ARMS=ir-closure:all,ir-chez:all`; `BENCH_COMPILE=1`
+  for what compiling costs): level on search, constraints, union-search and loops; 14% SLOWER on
+  the suite, whose 919 programs each run once a pass — every program its own code, where closures
+  share a few dozen bodies (each program alone in a loop: level; one after another: 11% slower).
+  Compiling a program 0.4–5 ms (ir-closure: under 0.01). `raco fhirpath --tck r5` 0.63 → 1.47 s.
+  Tiering not built: with nothing saved an evaluation, nothing earns a compilation back.
+- **Held**: the harness's chez arms (`chez-arms`: ir-chez, ir-chez-procedure, ir-chez-erased,
+  ir-chez-split — every subexpression of more than two nodes its own program —, and opt-arms'
+  ir-chez-opt, ir-chez-opt-erased): 26 arms, 0 differ over the R4 and R5 material;
+  generated-test.rkt 23 arms, 0 differ (one-off: 102,000 over three seeds, 0 differ, 0 unverified);
+  HL7's R5 1044/1044, R4 932/934, UCUM 573/573 under ir-chez; `raco test -p fhirpath` 3,314,
+  sql-on-fhir 1,879 and fml 611 under it. Mutation analysis was stopped by the owner (the generator's mutants
+  stay written in tests/mutation.rkt, `--chez`, unrun as a whole).
+- **Where native code could pay** (not built: each changes what the operations are, not how a
+  program is dispatched): an implementation's body inlined into its call (the catalogue's
+  procedures are opaque to generated code), `$this`/`$index` in registers instead of the
+  environment a loop allocates for every item, a step specialised to its field.
+
+## The ceiling of generated code (2026-12-10; EXPERIMENTS.md, "The ceiling of generated code")
+Measured after ir-chez, before building anything more: the best code a generator could write,
+written by hand for twelve expressions of the bench and two groups (`tests/ceiling/hand.rkt`;
+`racket tests/ceiling/ceiling.rkt check` holds every version to the walker's answers and errors
+and to the default evaluator's lazy-node reads — an unknown key in every JSON object, the node's
+`node-drops` compared —; `racket tests/ceiling/ceiling.rkt` times them; info.rkt omits the folder).
+In steps: the procedure's entry removed (up to 1.2x on one-step expressions), push fusion (3x on
+`where(…).first()` over 920 entries, nothing on short paths), type and cardinality specialization
+(1.3–2x on constraints, 7.8x on `exists(resource.ofType(Encounter).status = 'finished')`, 15x on
+bdl-3, most of it one loop-invariant `%resource.type` comparison computed at the first item and
+kept), a group in one function (1.5x for an Observation's 36 search branches, 2.3x for its 7 root
+constraints), raw JSON (large on cold data — 33x on the Bundle's entries — but it answers
+otherwise when a value the lenient read drops is present). Each gain is a transformation of the
+program, which the closure back end can run as well: what to build is a first-use binding for
+loop invariants, the fold reaching loops over nothing and unions with `{}` (the multi-base
+expression 3.8x), type-specialized catalogue variants, fusion into stopping consumers, a group
+entry; not native code, ahead of time or tiered. Found on the way: `fhirpath->string` prints
+``text.`div`.exists()`` as `text.div.exists()`, which does not parse (a member named by a keyword
+loses its backticks; fixed the next day, below).
+
+## The ceiling's recommendations, built (2026-12-11; EXPERIMENTS.md, "The ceiling's recommendations, built")
+Each a transformation the closure back end runs (ir-tree runs it too), measured before it was kept;
+the three new passes are in the default pipeline (`pass-order`: types fold empties scopes fuse
+variants hoist; `FHIRPATH_IR_PASSES` selects as before).
+- **hoist** (`ir/hoist.rkt`; loop-invariant code motion held to the error rule): nothing moves. A
+  loop whose body holds an invariant (no variable, no external a defineVariable may name, no
+  selector, no resolve/trace, effects at most reading data, something that costs: a navigation, a
+  call, a loop) is wrapped in `(lazy-call fp.cells 'hK …)`, one per invariant, and the invariant in
+  `(lazy-call fp.once 'hK X)`: X is computed at its first use in a run of the loop, where it raises
+  if it raises, and its value kept for the rest of that run (`fp.cells`/`fp.once`, ir/catalogue.rkt:
+  a cell in the scope's variable table under a Symbol key, which no program's name can be). The
+  first cut gave every invariant of a loop ONE key, so a second answered the first's value: a
+  generated expression found it (`'final'.where(({} | {}) or ((@2019-02-29 != {}) implies url))`,
+  now among generated-test's written ones). bdl-3 over the 920-entry Bundle 681 -> 110 µs; the
+  loops workload −7%; 31 of the 183 constraint programs change.
+- **empties** (`ir/fold.rkt` `#:empties?`, a pass after fold): a loop over a literal `{}` is `{}`
+  (`exists`/`any` false, `all` true); `{} | X` and `X | {}` are X, or `distinct(X)` when X may hold
+  several. The multi-base expression (`Patient.name | Practitioner.name …`, 29 of 30 branches loops
+  over nothing after the types pass) 1.55 -> 0.43 µs; union-search −9 to −18%; 100 of its 118
+  programs change, no search or constraint program.
+- **variants** (`ir/variants.rkt`): `ofType`, `is`, `as` of a complex type named by a literal
+  become `fp.ofType/fast`, `fp.op.is/fast`, `fp.op.as/fast` — the base entry under a new id (its
+  traits, effects, arity: `variant!`), whose test is made once per specifier and answers per
+  node type from a table (types.rkt `item-is-tester`, `item-of-type-tester`, kept per registry
+  generation; 2.5 against 24.5 ns an item). tests/traits-test.rkt holds each variant equal to its
+  base over the material (0 differ). Bench level; it pays only where a type test runs per item of a
+  long list (l2 24 -> 21 µs).
+- **A stopping consumer pulls its source** (ir/closure.rkt `push-source`, `compile-stopping`; no
+  pass): `any`/`find` over a pipeline of steps and type filters takes items as each stage gives
+  them, the first stage's whole source evaluated first and the pipeline DRAINED after the answer
+  (every item still read: the reads are the same; only the tests stop). `entry.resource.ofType(
+  Observation).where(…).first()` over 920 entries 84 -> 46 µs.
+- **A group entry** (`ir/group.rkt` `share-programs`, ir.rkt `group-directs`, eval.rkt
+  `fhirpath-procedures[/evaluator]`: `(roots [externals] [only]) -> (vectorof Coll|exn|#f)`): the
+  parts at the root context that two or more programs of the set share, pure and invariant, kept
+  once a run by `fp.once 'gK`. tests/group-test.rkt (230 search groups, 62,478 answers; 339
+  constraint groups, 11,268; reads of the 230; three back ends, all and `only`): 0 differ. Search
+  groups 1.31x, with the Needs a store applies 1.18x (~2 µs of ~74 µs a resource), constraints
+  0.96x: NOT wired into fhir-server or fhir-validation.
+- **The lean entry** (eval.rkt, the IR branch of `fhirpath-procedure/evaluator`): the root's type
+  and the registry's generation asked once a call, the static verdict and the back end's entry kept
+  together for the last type (a vector replaced whole). Constraints −10%, the suite −10%, search
+  −5%. What is left between a procedure and its closure called directly (~15 ns of ~25) is fhir's
+  contracted `type-registry-generation` (15 ns against 0.7 for a plain call): a foundation change,
+  not made. `FHIRPATH_EXPERIMENT_OFF=LEAN_ENTRY` switches it off.
+- **print.rkt**: an element's or function's name that is no identifier or is an operator word is
+  printed in backticks (``text.`div`.exists()``; `member-name`). Every keyword word in three
+  positions round-trips.
+Held: the evaluator harness's 30 arms (new: ir-closure-opt-hoist, ir-tree-opt-hoist,
+ir-closure-opt-empties, ir-closure-opt-variants) 0 differ over R4 and R5 with step types and
+effects; 100,000 generated expressions over four seeds, 27 arms, 0 differ (generated-test asks a
+clock-reading expression up to three times: `copyright.now()` met a second's tick once); HL7's
+R5 1044/1044, R4 932/934, UCUM 573/573 under the default, ir-tree, ir-closure and compiled;
+`raco test -p fhirpath` 3,422 under the default and under `FHIRPATH_EVALUATOR=compiled`;
+sql-on-fhir 1,895 and fml 615. Whole commands level (`raco fhirpath --tck r5` 616-648 against
+624-640 ms with phase 2's passes; `raco fsh check` on mCODE 2.15-2.20 s either way). Mutation
+analysis was stopped by the owner.

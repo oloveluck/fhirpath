@@ -24,6 +24,8 @@
          (submod "../environment.rkt" unchecked)
          (only-in (submod "../functions.rkt" unchecked) proj-env repeat-proj repeat-all sys-cmp keys-cmp/dirs)
          (only-in "../runtime.rkt" lit->coll new-instance*)
+         (only-in (submod "../navigate.rkt" unchecked) resource-type-name?)
+         (only-in (submod "../types.rkt" unchecked) known-type? item-of-type-tester)
          "literal.rkt" "input.rkt" (only-in "tree.rkt" supports-on?))
 
 (provide closure-compile closure-supports?)
@@ -89,6 +91,8 @@
     [(ir-if c t f _)                                          ; c is a Truth (the truth rule)
      (define cc (closure-compile c)) (define ct (closure-compile t)) (define cf (closure-compile f))
      (lambda (coll e) (if (cc coll e) (ct coll e) (cf coll e)))]
+    [(ir-each (and kind (or 'any 'find)) (app push-source (? procedure? ps)) _ body _)
+     (compile-stopping kind ps (closure-compile body))]
     [(ir-each kind source _ body _) (compile-each kind (closure-compile source) (closure-compile body))]
     [(ir-sort source keys _)
      (define cs (closure-compile source))
@@ -145,6 +149,53 @@
     [(repeat) (lambda (coll e) (repeat-proj (cs coll e) cb e ev))]
     [(repeat-all) (lambda (coll e) (repeat-all (cs coll e) cb e ev))]
     [else (lambda (coll e) (fp-error 'semantic (format "no loop of kind ~a" kind)))]))
+
+;; ---- a stopping loop fed by its source, item by item ---------------------------------------------
+;; any and find stop at the first item whose test holds (ir/fuse.rkt makes them only of a PURE test:
+;; one that cannot raise or be seen). Fed by a pipeline — navigations and type filters over a base —
+;; they take the source's items as the pipeline makes them, so no list of the source is built. The
+;; pipeline still runs to its end after the loop has stopped (the DRAIN): every navigation the
+;; source made before is made, so every node reads what it read (ir/fold.rkt, READS), and only the
+;; tests the loop would not have run are not run. Exact only where the pipeline's stages cannot
+;; raise (an error would come first in the source made whole): a step that names no resource type,
+;; a type filter whose specifier is a known type; the base is made whole first, as before, so it may
+;; raise. A Producer is (Coll Env (Item -> Any) -> Void): each item of the source, in order.
+
+;; push-source : Expr -> Producer | #f   #f unless the source has at least one stage
+(define (push-source x)
+  (define p (stages x))
+  (and p (not (eq? p 'base)) p))
+;; stages : Expr -> Producer | 'base
+(define (stages x)
+  (define (base) 'base)
+  (define (producer-of y)
+    (match (stages y)
+      ['base (define c (closure-compile y)) (lambda (coll e emit) (for-each emit (c coll e)))]
+      [p p]))
+  (match x
+    [(ir-nav src (and step (or (step-field n _ _) (step-choice n _ _) (step-dyn n))) _)
+     #:when (not (resource-type-name? n))
+     (define nav ((input-protocol-step protocol) step))
+     (define p (producer-of src))
+     (lambda (coll e emit) (p coll e (lambda (it) (for-each emit (nav (list it))))))]
+    [(ir-call (or 'fp.ofType 'fp.ofType/fast 'fp.op.as/fast 'fp.op.as) (list src (ir-lit (? symbol? t) _ _)) _)
+     #:when (known-type? t)                              ; so the filter cannot raise
+     (define p (producer-of src))
+     (define of-type? (item-of-type-tester t))          ; this registry's: the closure is made again when it moves
+     (lambda (coll e emit) (p coll e (lambda (it) (when (of-type? it) (emit it)))))]
+    [_ (base)]))
+
+;; compile-stopping : Kind Producer Compiled -> Compiled
+(define (compile-stopping kind ps cb)
+  (case kind
+    [(any) (lambda (coll e)
+             (define found? #f) (define i 0)
+             (ps coll e (lambda (x) (unless found? (when (cb (list x) (proj-env e x i)) (set! found? #t)) (set! i (add1 i)))))
+             (list found?))]
+    [(find) (lambda (coll e)
+              (define found #f) (define i 0)
+              (ps coll e (lambda (x) (unless found (when (cb (list x) (proj-env e x i)) (set! found (list x))) (set! i (add1 i)))))
+              (or found '()))]))
 
 ;; closure-supports? : Program -> Boolean   what ir-tree supports (every operation implemented here,
 ;; or by the reference: operation-for), without a let that binds names

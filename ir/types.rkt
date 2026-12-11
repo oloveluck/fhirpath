@@ -44,7 +44,7 @@
        [(step-field k _ T) (let-values ([(_st t) (step-for k T)]) t)]
        [(step-dyn n) (define S (sub s)) (and S (let-values ([(st t) (step-for n S)]) (and (step-dyn? st) t)))]
        [_ #f])]
-    [(ir-call (or 'fp.ofType 'fp.as 'fp.op.as) (list _ (ir-lit t _ _)) _) (specifier-type t)]
+    [(ir-call (or 'fp.ofType 'fp.as 'fp.op.as 'fp.ofType/fast 'fp.op.as/fast) (list _ (ir-lit t _ _)) _) (specifier-type t)]
     [(ir-call 'fp.op.index (list t _) _) (sub t)]
     [(or (ir-call op (cons s _) _) (ir-lazy-call op (cons s _) _)) (and (memq op same-type-ids) (sub s))]
     [(ir-each (or 'filter 'find) s _ _ _) (sub s)]
@@ -60,7 +60,7 @@
     [((ir-sort s _ _) 'key) (let ([S (expr-type s w)]) (cons S S))]
     [((ir-aggregate s _ _ _ _) 'body) (let ([S (expr-type s w)]) (cons S S))]
     [((ir-aggregate s _ _ _ _) 'init) (cons (expr-type s w) (cdr w))]
-    [((ir-lazy-call (or 'fp.op.and 'fp.op.or) _ _) _) w]
+    [((ir-lazy-call (or 'fp.op.and 'fp.op.or 'fp.cells 'fp.once) _ _) _) w]
     [((ir-lazy-call _ _ _) (list 'lazy 0)) w]
     [((ir-lazy-call _ _ _) _) (cons #f #f)]
     [(_ _) w]))

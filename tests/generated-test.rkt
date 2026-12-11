@@ -224,15 +224,24 @@
 ;; arms : the evaluators compared, the walker first
 (define gen-arms (append '(tree compiled procedure ir-tree ir-closure ir-tree-procedure ir-closure-procedure
                            ir-closure-sink ir-tree-erased ir-closure-erased)
-                         opt-arms))
+                         chez-arms opt-arms))
 
 ;; outcomes-differ : ast Node check -> (or/c #f (list Arm Outcome Outcome))
 (define (outcomes-differ ast node check)
   (define j (list ast (list node) (hash) check))
-  (define ref (run-arm 'tree j))
-  (for/or ([arm (in-list (cdr gen-arms))])
-    (define got (run-arm arm j))
-    (and (not (equal? ref got)) (list arm ref got))))
+  ;; an expression that reads the clock (now(), timeOfDay(): to the second) can meet a second's
+  ;; tick between two arms: it is asked again, and differs only when every one of three tries does
+  (define tries (if (reads-clock? ast) 3 1))
+  (let try ([k 1])
+    (define ref (run-arm 'tree j))
+    (define d (for/or ([arm (in-list (cdr gen-arms))])
+                (define got (run-arm arm j))
+                (and (not (equal? ref got)) (list arm ref got))))
+    (if (and d (< k tries)) (try (add1 k)) d)))
+;; reads-clock? : ast -> Boolean   a call of now(), today() or timeOfDay() anywhere in it
+(define (reads-clock? x)
+  (or (match x [(fp-call _ (or 'now 'today 'timeOfDay) _) #t] [_ #f])
+      (ormap reads-clock? (ast-parts x))))
 
 ;; ---- shrinking --------------------------------------------------------------------------------
 ;; ast-parts : ast -> (listof ast)   the expressions directly inside a node
@@ -321,7 +330,17 @@
     "(1 | 2).select(Coding { code: 'c' })" "name.select(HumanName { family: 'f' })" "Period {:}"
     "Coding { code: 'a' | 'b' }" "Coding { bogus: 1 }" "Coding { code: {} }" "code { value: 'final' }"
     "System.Quantity { value: 5, unit: 'mg' } = 5 'mg'" "(Coding { code: 'c' } | Coding { code: 'd' }).count()"
-    "Coding { code: 'c' }.exists() and false" "name.where(Coding { code: 'c' }.exists()).first()"))
+    "Coding { code: 'c' }.exists() and false" "name.where(Coding { code: 'c' }.exists()).first()"
+    ;; the ceiling's passes: loop invariants kept (two in one loop: a cell each; one that raises,
+    ;; first used where it raises), loops over nothing and unions with {}, type-test variants, a
+    ;; stopping consumer over a streamed source
+    "'final'.where(({} | {}) or ((@2019-02-29 != {}) implies url))"
+    "name.where((%resource.id.exists() and %resource.gender.exists()) or given.exists())"
+    "name.where(%resource.birthDate.single() > @2000 or family = %resource.name.family.first())"
+    "name.where(%resource.id.exists() implies (1 | 2).single() = 1)" "{}.where(%resource.id.exists())"
+    "{}.select(name) | name" "name | {}" "{}.exists(given)" "{}.all(given)" "name.ofType(HumanName).given"
+    "name.where($this is HumanName).select($this as HumanName).family" "contained.ofType(Patient).exists(id = 'x')"
+    "name.given.where($this = 'Amy').first()" "name.given.ofType(string).exists($this = 'x')"))
 
 ;; ---- the run ----------------------------------------------------------------------------------
 (module+ test

@@ -19,7 +19,8 @@
 ;;;   optimized program verified, the step types and the effects held to what programs do);
 ;;;   generated-test.rkt; lower-test.rkt; traits-test.rkt; optimize-test.rkt (the rules exhaustively,
 ;;;   the pipeline's laws).
-;;; --only names mutants; --phase2 runs the optimization passes' mutants alone.
+;;; --only names mutants; --phase2 runs the optimization passes' mutants alone; --chez the code
+;;; generator's (ir/chez.rkt, phase 8) with its tests alone (chez-test-files).
 ;;; A mutant is KILLED when a test fails (or the copy no longer compiles: counted apart, as
 ;;; stillborn) and SURVIVES when every test passes. A surviving mutant is either killed by a new
 ;;; test or shown equivalent (EQUIVALENT below says why); the report prints both.
@@ -171,6 +172,38 @@
    (mutant 'closure-find "ir/closure.rkt" "(or (for/first ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) (list x)) '()))]"
            "(or (for/last ([x (in-list s)] [i (in-naturals)] #:when (cb (list x) (proj-env e x i))) (list x)) '()))]" "find the last item that holds")))
 
+;; chez-mutants : (listof Mutant)   the code generator's (ir/chez.rkt, phase 8): an operand order, an
+;; argument order, a loop's test, a register, the error rule, a split subtree's focus, a scope
+(define chez-mutants
+  (list
+   (mutant 'chez-operands-reversed "ir/chez.rkt"
+           "`(let* ,(for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(gen st o c e)])"
+           "`(let* ,(reverse (for/list ([n (in-list names)] [o (in-list operands)]) `[,n ,(gen st o c e)]))"
+           "a call's operands evaluated right to left")
+   (mutant 'chez-arguments-swapped "ir/chez.rkt" "(,impl ,e ,@names)))" "(,impl ,e ,@(reverse names))))"
+           "a call's arguments given in reverse")
+   (mutant 'chez-filter-unless "ir/chez.rkt" "[(filter) (over `(for/list ([,x (in-list ,s)] [,i (in-naturals)] #:when ,run) ,x))]"
+           "[(filter) (over `(for/list ([,x (in-list ,s)] [,i (in-naturals)] #:unless ,run) ,x))]" "filter keeps what fails")
+   (mutant 'chez-any-all "ir/chez.rkt" "[(any) (over `(list (for/or" "[(any) (over `(list (for/and" "any as all")
+   (mutant 'chez-index-zero "ir/chez.rkt" "[,e2 (proj-env ,e ,x ,i)]) ,(gen st body c2 e2)))" "[,e2 (proj-env ,e ,x 0)]) ,(gen st body c2 e2)))"
+           "$index always 0 in a loop")
+   (mutant 'chez-total-this "ir/chez.rkt" "[(ir-var '$total _ _) `(env-total ,e)]" "[(ir-var '$total _ _) `(env-this ,e)]"
+           "$total read from $this's register")
+   (mutant 'chez-raising-literal "ir/chez.rkt" "(if value (const st value) `(lit->coll ,(const st lit)))" "(const st (or value '()))"
+           "a literal that raises answers nothing (the error rule)")
+   (mutant 'chez-if-swapped "ir/chez.rkt" "`(if ,(gen st t c e) ,(gen st then c e) ,(gen st else c e))]"
+           "`(if ,(gen st t c e) ,(gen st else c e) ,(gen st then c e))]" "if's branches exchanged")
+   (mutant 'chez-agg-init-focus "ir/chez.rkt" "[,total ,(if init (gen st init s e) ''())])" "[,total ,(if init (gen st init c e) ''())])"
+           "aggregate's initial value read against the outer focus")
+   (mutant 'chez-lazy-reversed "ir/chez.rkt" "(set-state-operands! st (cons `[,ops (list ,@names)] (state-operands st)))"
+           "(set-state-operands! st (cons `[,ops (list ,@(reverse names))] (state-operands st)))" "a lazy operation's operands in reverse")
+   (mutant 'chez-sort-desc "ir/chez.rkt" "`(cons ,(operand st (car k)) ,(eq? (cdr k) 'desc))" "`(cons ,(operand st (car k)) ,(eq? (cdr k) 'asc))"
+           "a sort key's direction inverted")
+   (mutant 'chez-split-root "ir/chez.rkt" "`(,(const st (chez-compile x)) ,c ,e)" "`(,(const st (chez-compile x)) %c0 ,e)"
+           "a split subtree run over the program's root focus")
+   (mutant 'chez-scope-shared "ir/chez.rkt" "`(let ([,e2 (env-clone-vars ,e)]) ,(gen st body c e2))]" "`(let ([,e2 ,e]) ,(gen st body c e2))]"
+           "a scope shares its enclosing variables")))
+
 ;; phase2-mutants : -> (listof Mutant)   those of the optimization passes (fold-raising onward)
 (define (phase2-mutants) (or (memf (lambda (m) (eq? (mutant-name m) 'fold-raising)) mutants) '()))
 
@@ -202,7 +235,10 @@
 (define phase1? (equal? (getenv "MUTATION_TESTS") "phase1"))
 (define phase1-commit "61cf2a6")
 (define phase1-files '("tests/evaluator-harness.rkt" "tests/evaluator-test.rkt" "tests/evaluator-r5-test.rkt" "tests/material.rkt"))
-(define test-files
+;; chez-test-files : the code generator's own tests, ir.rkt's, and the evaluator differential and the
+;; generated expressions (their ir-chez arms)
+(define chez-test-files '("ir/chez.rkt" "ir.rkt" "tests/evaluator-r5-test.rkt" "tests/evaluator-test.rkt" "tests/generated-test.rkt"))
+(define all-test-files
   (if phase1?
       '("ir/lower.rkt" "ir/tree.rkt" "ir/closure.rkt" "ir/input.rkt" "ir/catalogue.rkt" "ir.rkt"
         "tests/evaluator-r5-test.rkt" "tests/evaluator-test.rkt")
@@ -247,18 +283,19 @@
   text)
 
 (module+ main
-  (define only #f) (define keep? #f) (define check? #f)
+  (define only #f) (define keep? #f) (define check? #f) (define chez? #f)
   (command-line #:once-each
                 [("--only") names "mutants to run (comma-separated)" (set! only (map string->symbol (string-split names ",")))]
                 [("--keep") "keep the copy" (set! keep? #t)]
                 [("--check") "only say whether each mutant's text occurs once in its file" (set! check? #t)]
-                [("--phase2") "only the optimization passes' mutants" (set! only (map mutant-name (phase2-mutants)))])
+                [("--phase2") "only the optimization passes' mutants" (set! only (map mutant-name (phase2-mutants)))]
+                [("--chez") "only the code generator's mutants (ir/chez.rkt), with its tests" (set! only (map mutant-name chez-mutants)) (set! chez? #t)])
   (when check?
-    (for ([m (in-list mutants)])
+    (for ([m (in-list (append mutants chez-mutants))])
       (define text (file->string (collection-file-path (mutant-file m) "fhirpath")))
       (define n (length (regexp-match-positions* (regexp-quote (mutant-old m)) text)))
       (unless (= n 1) (printf "  ~a: ~a occurrences in ~a\n" (mutant-name m) n (mutant-file m))))
-    (printf "mutation: ~a mutants checked\n" (length mutants))
+    (printf "mutation: ~a mutants checked\n" (length (append mutants chez-mutants)))
     (exit 0))
   (define base (or (getenv "FHIRPATH_MUTATION_DIR") (find-system-path 'temp-dir)))
   (define dir (make-temporary-file "fhirpath-mutation-~a" 'directory base))
@@ -276,11 +313,12 @@
                                   (error 'mutation "git could not read ~a at ~a" f phase1-commit)))))
       (call-with-output-file (build-path dir "fhirpath" f) #:exists 'truncate (lambda (o) (write-string text o)))))
   (printf "mutation: the package copied to ~a; compiling it\n" dir) (flush-output)
+  (define test-files (if chez? chez-test-files all-test-files))
   (define-values (built? log) (run dir (cons "make" test-files)))
   (unless built? (display log) (error 'mutation "the unmutated copy does not compile"))
   (define-values (clean? clean-log) (run dir (cons "test" test-files)))
   (unless clean? (display clean-log) (error 'mutation "the unmutated copy fails its tests"))
-  (define chosen (if only (filter (lambda (m) (memq (mutant-name m) only)) mutants) mutants))
+  (define chosen (if only (filter (lambda (m) (memq (mutant-name m) only)) (append mutants chez-mutants)) mutants))
   (define results
     (for/list ([m (in-list chosen)])
       (define before (apply-mutant! dir m))

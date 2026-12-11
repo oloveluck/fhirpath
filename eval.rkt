@@ -17,8 +17,9 @@
 ;;; environment or the clock. tests/evaluator-test.rkt compares every result of the two.
 ;;; `fp-eval` and `eval-fhirpath` run through the Core IR by default (ir.rkt: the expression lowered,
 ;;; optimized by the passes FHIRPATH_IR_PASSES names, then run by ir-closure). FHIRPATH_EVALUATOR=
-;;; compiled runs the closure compiler above, =tree the walker, =ir-tree the IR's reference back end;
-;;; the four are held equal by tests/evaluator-test.rkt.
+;;; compiled runs the closure compiler above, =tree the walker, =ir-tree the IR's reference back end,
+;;; =ir-chez the IR's code generator (ir/chez.rkt: machine code); all are held equal by
+;;; tests/evaluator-test.rkt.
 
 (require racket/contract racket/match
          (submod "error.rkt" unchecked)
@@ -32,7 +33,7 @@
          (only-in fhir/model/registry type-registry-generation)
          (only-in (submod "functions.rkt" unchecked) apply-function function-applier current-unresolved-references)
          (only-in "runtime.rkt" lit->coll eval-typeop item->system-1 new-instance*)
-         (only-in "ir.rkt" ir-direct))
+         (only-in "ir.rkt" ir-direct group-directs))
 
 (provide (contract-out
           [eval-fhirpath (->* (any/c list?) (#:externals hash? #:strict? boolean?) list?)]
@@ -41,14 +42,21 @@
           [fp-eval/tree     (-> any/c list? env? list?)]
           [fp-eval/compiled (-> any/c list? env? list?)]
           ;; through the Core IR, by a back end, with the focus's type when it is known
-          [fp-eval/ir (-> (or/c 'ir-tree 'ir-closure) any/c list? env? (or/c symbol? #f) list?)]
+          [fp-eval/ir (-> (or/c 'ir-tree 'ir-closure 'ir-chez) any/c list? env? (or/c symbol? #f) list?)]
           ;; fhirpath-procedure by the evaluator named (the test's arms)
-          [fhirpath-procedure/evaluator (-> any/c (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure) procedure?)]
+          [fhirpath-procedure/evaluator (-> any/c (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez) procedure?)]
           ;; fhirpath-procedure : ast [check] -> (roots [externals] -> Coll)   an expression made
           ;; ready to run many times: what `eval-fhirpath` does (check 'strict or 'lenient: the
           ;; static pass, then the evaluation) or `fp-eval` over a fresh environment (check #f),
           ;; with the arguments checked here, once, and not at every evaluation
           [fhirpath-procedure (->* (any/c) ((or/c 'strict 'lenient #f)) procedure?)]
+          ;; fhirpath-procedures : asts [check] -> (roots [externals] [only] -> (vectorof Outcome))
+          ;; several expressions over one input made ready together: their common parts computed
+          ;; once a run (ir/group.rkt). Each Outcome is what fhirpath-procedure of the expression
+          ;; answers (a Coll), or the exn:fail it raises; `only` (a vector of booleans) runs those
+          ;; marked, the others answer #f
+          [fhirpath-procedures (->* ((listof any/c)) ((or/c 'strict 'lenient #f)) procedure?)]
+          [fhirpath-procedures/evaluator (-> (listof any/c) (or/c 'strict 'lenient #f) (or/c 'tree 'compiled 'ir-tree 'ir-closure 'ir-chez) procedure?)]
           ;; resolve()'s misses, for a caller that must tell "false" from "cannot be decided"
           [current-unresolved-references (parameter/c (or/c #f box?))]))
 
@@ -57,13 +65,14 @@
 (define experiments-off
   (let ([v (getenv "FHIRPATH_EXPERIMENT_OFF")]) (if v (regexp-split #rx"," v) '())))
 (define (experiment-off? name) (and (member name experiments-off) #t))
-;; evaluator : 'tree | 'compiled | 'ir-tree | 'ir-closure   the evaluator in force in this process
+(define lean-entry-off? (experiment-off? "LEAN_ENTRY"))
+;; evaluator : 'tree | 'compiled | 'ir-tree | 'ir-closure | 'ir-chez   the evaluator in force in this process
 (define evaluator
   (case (getenv "FHIRPATH_EVALUATOR")
-    [("tree") 'tree] [("compiled") 'compiled] [("ir-tree") 'ir-tree] [else 'ir-closure]))
+    [("tree") 'tree] [("compiled") 'compiled] [("ir-tree") 'ir-tree] [("ir-chez") 'ir-chez] [else 'ir-closure]))
 (define tree? (eq? evaluator 'tree))
-;; ir : 'ir-tree | 'ir-closure | #f   the IR back end in force, if one is
-(define ir (and (memq evaluator '(ir-tree ir-closure)) evaluator))
+;; ir : 'ir-tree | 'ir-closure | 'ir-chez | #f   the IR back end in force, if one is
+(define ir (and (memq evaluator '(ir-tree ir-closure ir-chez)) evaluator))
 
 (define (eval-fhirpath ast root #:externals [ext (hash)] #:strict? [strict? #t])
   ;; static semantic pass, seeded with the input resource type (when the root is a single node)
@@ -81,6 +90,49 @@
 (define (fp-eval/compiled node coll e) ((compile-fp node) coll e))
 ;; fp-eval/ir : Symbol ast Coll Env Symbol|#f -> Coll
 (define (fp-eval/ir name node coll e type) ((ir-direct name node type) coll e))
+
+;; fhirpath-procedures : (listof ast) [check] -> (roots [externals] [only] -> (vectorof Outcome))
+;; Through the IR, per root type (a pair for the last type, a table for the others, for the registry
+;; generation they were made in): each expression's static verdict (its error, kept, is the outcome
+;; of every run), and the group's directs and cell keys. Another evaluator runs each expression's own
+;; procedure.
+(define (fhirpath-procedures asts [check 'strict]) (fhirpath-procedures/evaluator asts check evaluator))
+(define (fhirpath-procedures/evaluator asts check evaluator)
+  (define strict? (eq? check 'strict))
+  (define n (length asts))
+  (define no-externals (hash))
+  (define (attempt thunk) (with-handlers ([exn:fail? values]) (thunk)))
+  (case evaluator
+    [(ir-tree ir-closure ir-chez)
+     ;; A Plan is (vector (vectorof Direct|exn) (listof Symbol))
+     (define (plan-for type)
+       (define refused (for/vector ([a (in-list asts)])
+                         (and check type (attempt (lambda () (analyze a type #:strict? strict?) #f)))))
+       (define-values (ds keys) (group-directs evaluator asts type))
+       (vector (for/vector ([d (in-list ds)] [r (in-vector refused)]) (or r d)) keys))
+     (define plans (cons -1 (make-hasheq)))
+     (define last (cons #f #f))
+     (define (plan root)
+       (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+       (define now (type-registry-generation))
+       (cond [(and (eq? (car last) type) (eqv? (car plans) now) (cdr last))]
+             [else
+              (unless (eqv? (car plans) now) (set! plans (cons now (make-hasheq))))
+              (define p (or (hash-ref (cdr plans) type #f) (let ([p (plan-for type)]) (hash-set! (cdr plans) type p) p)))
+              (set! last (cons type p))
+              p]))
+     (lambda (root [ext no-externals] [only #f])
+       (define p (plan root))
+       (define cells (for/hasheq ([k (in-list (vector-ref p 1))]) (values k (box #f))))
+       (for/vector #:length n ([d (in-vector (vector-ref p 0))] [i (in-naturals)])
+         (cond [(and only (not (vector-ref only i))) #f]
+               [(exn? d) d]
+               [else (attempt (lambda () (d root (env root 0 '() (box cells) ext root))))])))]
+    [else
+     (define ps (for/vector ([a (in-list asts)]) (fhirpath-procedure/evaluator a check evaluator)))
+     (lambda (root [ext no-externals] [only #f])
+       (for/vector #:length n ([p (in-vector ps)] [i (in-naturals)])
+         (if (and only (not (vector-ref only i))) #f (attempt (lambda () (p root ext))))))]))
 
 ;; fhirpath-procedure : ast [check] -> (roots [externals] -> Coll)
 ;; The procedure keeps the expression's compiled form and, for the static pass, the verdict for
@@ -128,10 +180,29 @@
      (lambda (root [ext no-externals])
        (check! root)
        (walk ast root (env root 0 '() (box (hash)) ext root)))]
-    [(ir-tree ir-closure)
-     (lambda (root [ext no-externals])
+    [(ir-tree ir-closure ir-chez)
+     ;; the lean entry: the root's type and the registry's generation asked once a call, and the
+     ;; static verdict and the back end's entry kept together for the last type met (a vector
+     ;; replaced whole); anything else takes the way above
+     ;; (FHIRPATH_EXPERIMENT_OFF=LEAN_ENTRY: the check and the look-up at every call, as before)
+     (define lean (vector #f -1 #f))
+     (define (ready! root type now)
        (check! root)
-       ((ir-run evaluator root) root (env root 0 '() (box (hash)) ext root)))]
+       (define d (ir-run evaluator root))
+       (set! lean (vector type now d))
+       d)
+     (if lean-entry-off?
+         (lambda (root [ext no-externals])
+           (check! root)
+           ((ir-run evaluator root) root (env root 0 '() (box (hash)) ext root)))
+     (lambda (root [ext no-externals])
+       (define type (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+       (define now (type-registry-generation))
+       (define l lean)
+       (define d (if (and (eq? (vector-ref l 0) type) (eqv? (vector-ref l 1) now) (vector-ref l 2))
+                     (vector-ref l 2)
+                     (ready! root type now)))
+       (d root (env root 0 '() (box (hash)) ext root))))]
     [else
      (lambda (root [ext no-externals])
        (check! root)

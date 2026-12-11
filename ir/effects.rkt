@@ -17,8 +17,9 @@
 ;;;              every entry to exactly that); "a type specifier that names no type" when the
 ;;;              specifier is a literal naming a known type (types.rkt `known-type?`). No other cause
 ;;;              is ever settled: the kinds of values are not inferred
-;;;   lazy-ctx   and/or evaluate their operands where they stand; a lazy function its subject where it
-;;;              stands and its arguments where it chooses ('unknown)
+;;;   lazy-ctx   and/or, and ir/hoist.rkt's fp.cells and fp.once, evaluate their operands where they
+;;;              stand; a lazy function its subject where it stands and its arguments where it
+;;;              chooses ('unknown)
 ;;; `fhirpath-effects` is the inference with these facts ((submod fhir/ir/effects unchecked) `make-effects`).
 
 (require racket/match
@@ -52,7 +53,7 @@
     [_ #f]))
 
 ;; type-operand : OpId -> Natural | #f   where a type test's specifier stands
-(define (type-operand op) (and (memq op '(fp.ofType fp.is fp.as fp.op.is fp.op.as)) 1))
+(define (type-operand op) (and (memq op '(fp.ofType fp.is fp.as fp.op.is fp.op.as fp.ofType/fast fp.op.is/fast fp.op.as/fast)) 1))
 
 ;; settled? : String OpEntry (listof Expr) (listof Fx) -> Boolean
 (define several (hash-ref causes 'several))
@@ -70,7 +71,7 @@
 
 ;; lazy-ctx : OpId Natural Where -> Where
 (define (lazy-ctx op i where)
-  (if (or (memq op '(fp.op.and fp.op.or)) (zero? i)) where 'unknown))
+  (if (or (memq op '(fp.op.and fp.op.or fp.cells fp.once)) (zero? i)) where 'unknown))
 
 ;; fhirpath-facts : Symbol|#f -> Facts   for a program lowered for this root type (#f: none)
 (define typed-facts (facts truth-op (var-card #t) literal-fx step-raises? settled? lazy-ctx))

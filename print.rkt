@@ -20,10 +20,10 @@
 (define (fhirpath->string ast)
   (match ast
     [(fp-lit v) (lit->string v)]
-    [(fp-invoke #f name) (symbol->string name)]
-    [(fp-invoke t name) (format "~a.~a" (wrap-target t) name)]
-    [(fp-call #f name args) (format "~a(~a)" name (args->string args))]
-    [(fp-call t name args) (format "~a.~a(~a)" (wrap-target t) name (args->string args))]
+    [(fp-invoke #f name) (member-name name)]
+    [(fp-invoke t name) (format "~a.~a" (wrap-target t) (member-name name))]
+    [(fp-call #f name args) (format "~a(~a)" (member-name name) (args->string args))]
+    [(fp-call t name args) (format "~a.~a(~a)" (wrap-target t) (member-name name) (args->string args))]
     [(fp-index t i) (format "~a[~a]" (wrap-target t) (fhirpath->string i))]
     [(fp-binop op l r)
      (format "~a ~a ~a" (wrap l) (op->string op) (if (memq op '(* / div mod + - &)) (wrap-test r) (wrap r)))]
@@ -55,6 +55,10 @@
            (not (member name '("true" "false" "and" "or" "xor" "implies" "div" "mod"))))
       name
       (format "`~a`" (regexp-replace* #rx"[\\\\`]" name "\\\\&"))))
+;; member-name : Symbol -> String   an element's or a function's name as the grammar reads one:
+;; bare when it is an identifier, else delimited — ``text.`div`.exists()`` (a name that is one of
+;; the operator or literal words printed bare read back as the operator: `text.div` is no path)
+(define (member-name name) (extern-name (symbol->string name)))
 ;; the target of `.member`, `.f()` or `[i]` binds tighter than every operator, so an operator
 ;; target must keep its parentheses: `(value as CodeableConcept).text` printed bare re-parses as
 ;; the qualified TYPE `CodeableConcept.text`, and `(a | b).first()` as `a | b.first()`
@@ -114,6 +118,11 @@
   ;; an external constant's name: bare when it is an identifier, else delimited
   (check-equal? (roundtrip "%resource.id = % `us-zip`") "%resource.id = %`us-zip`")
   (check-equal? (roundtrip "%'a b' | %`div` | %'it`s'") "(%`a b` | %`div`) | %`it\\`s`")
+  ;; a member or function named by an operator word, or by no identifier, keeps its backticks
+  (check-equal? (roundtrip "text.`div`.exists()") "text.`div`.exists()")
+  (check-equal? (roundtrip "`div`") "`div`")
+  (check-equal? (roundtrip "a.`b c`.`and`") "a.`b c`.`and`")
+  (check-equal? (roundtrip "a.`mod`()") "a.`mod`()")
   ;; print∘parse is a fixpoint: re-parsing the printed text yields the same AST
   ;; quantities: a calendar duration bare (it printed `5 'days'`), a UCUM unit quoted
   (check-equal? (roundtrip "%value + 5 days") "%value + 5 days")
@@ -121,6 +130,7 @@
   (check-equal? (roundtrip "4.0 'mg'") "4.0 'mg'")
   (check-equal? (roundtrip "1 '[in_i]'") "1 '[in_i]'")
   (for ([s '("linkId.value in ('patient.sex')" "%value + 5 days" "iif(x, 'a', 'b')" "1.5 'mm[Hg]'"
-             "1 + (a is T)" "a is T * 2 + 1" "a as S.T.f()[0]" "- - a" "%`us-zip`" "%'a\\\\b'" "x is sort" "Patient.day")])
+             "1 + (a is T)" "a is T * 2 + 1" "a as S.T.f()[0]" "- - a" "%`us-zip`" "%'a\\\\b'" "x is sort" "Patient.day"
+             "text.`div`.exists()" "a.`true`" "`implies`" "a.`xor`(1)" "a.`9x`" "a.`é`")])
     (check-equal? (parse-fhirpath (fhirpath->string (parse-fhirpath s)))
                   (parse-fhirpath s))))

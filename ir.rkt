@@ -6,6 +6,7 @@
 ;;; and run by a back end registered with fhir/ir/backend:
 ;;;   ir-tree      the reference: a match per form at every evaluation (ir/tree.rkt)
 ;;;   ir-closure   the same recursion compiled to closures once (ir/closure.rkt)
+;;;   ir-chez      the same recursion writing Racket code, compiled once to machine code (ir/chez.rkt)
 ;;; Both run the catalogue's implementations (ir/catalogue.rkt: an entry per function of
 ;;; functions.rkt and per operator) and read data through the Input protocol (ir/input.rkt).
 ;;; FHIRPATH_EVALUATOR=ir-tree|ir-closure routes eval.rkt's entries (fp-eval, eval-fhirpath,
@@ -25,16 +26,22 @@
          (only-in fhir/model/registry type-registry-generation)
          "ir/catalogue.rkt" "ir/lower.rkt" (only-in "ir/optimize.rkt" optimize current-ir-passes)
          (only-in "ir/tree.rkt" tree-eval tree-supports?)
-         (only-in "ir/closure.rkt" closure-compile closure-supports?))
+         (only-in "ir/closure.rkt" closure-compile closure-supports?)
+         (only-in "ir/chez.rkt" chez-compile chez-supports?)
+         (only-in "ir/group.rkt" share-programs))
 
 (provide (contract-out
           [lowered       (->* (any/c (or/c symbol? #f)) ((listof symbol?)) expr-program?)]
-          [ir-direct     (-> (or/c 'ir-tree 'ir-closure) any/c (or/c symbol? #f) procedure?)]
-          [program-direct (-> (or/c 'ir-tree 'ir-closure) expr-program? procedure?)]
+          [ir-direct     (-> (or/c 'ir-tree 'ir-closure 'ir-chez) any/c (or/c symbol? #f) procedure?)]
+          [program-direct (-> (or/c 'ir-tree 'ir-closure 'ir-chez) expr-program? procedure?)]
+          ;; group-directs : name asts type -> (values directs keys)   the expressions lowered for
+          ;; one type, their common parts shared (ir/group.rkt), each verified and made ready; a run
+          ;; gives every one a scope holding a fresh cell for each key
+          [group-directs (-> (or/c 'ir-tree 'ir-closure 'ir-chez) (listof any/c) (or/c symbol? #f) (values (listof procedure?) (listof symbol?)))]
           [ir-evaluator? (-> any/c boolean?)]))
 
 ;; ir-evaluator? : Any -> Boolean   a name FHIRPATH_EVALUATOR may give an IR back end
-(define (ir-evaluator? x) (and (memq x '(ir-tree ir-closure)) #t))
+(define (ir-evaluator? x) (and (memq x '(ir-tree ir-closure ir-chez)) #t))
 
 ;; ---- the caches -------------------------------------------------------------------------------
 (define generation -1)
@@ -81,6 +88,12 @@
         (hash-set! directs p (hash-set known name d))
         d)))
 
+;; group-directs : Symbol (listof ast) Symbol|#f -> (values (listof Direct) (listof Symbol))
+(define (group-directs name asts type)
+  (define-values (ps keys) (share-programs (for/list ([a (in-list asts)]) (lowered a type)) type))
+  (for ([a (in-list asts)] [p (in-list ps)]) (check! a type 'group p))
+  (values (for/list ([p (in-list ps)]) (program-direct name p)) keys))
+
 ;; ir-direct : Symbol ast Symbol|#f -> Direct
 (define (ir-direct name ast type) (program-direct name (lowered ast type)))
 
@@ -101,6 +114,13 @@
 (register-backend! (backend 'ir-tree tree-supports? tree-compile) #:reference? #t)
 (register-backend! (backend 'ir-closure closure-supports? closure-compile-program))
 
+;; ir-chez: the program's code written and compiled to machine code (ir/chez.rkt); opt-in
+;; (FHIRPATH_EVALUATOR=ir-chez), a program it does not support compiled by the reference
+(define (chez-compile-program p)
+  (define direct (chez-compile (expr-program-expr p)))
+  (make-compiled (with-sink direct) #:direct direct))
+(register-backend! (backend 'ir-chez chez-supports? chez-compile-program))
+
 (module+ test
   (require rackunit (only-in fhir/r5/schemas) (only-in fhir/model/node fhir)
            (only-in "parser/parse.rkt" parse-fhirpath)
@@ -109,7 +129,7 @@
   (define (run name text [type 'Patient])
     (with-handlers ([exn:fail? exn-message])
       ((ir-direct name (parse-fhirpath text) type) (list pat) (make-env (list pat)))))
-  (for ([b '(ir-tree ir-closure)])
+  (for ([b '(ir-tree ir-closure ir-chez)])
     (check-equal? (run b "name.given") '("Ann" "Bo"))
     (check-equal? (run b "name.given.where($this = 'Bo')") '("Bo"))
     (check-equal? (run b "name.given.count() + 1") '(3))
@@ -120,7 +140,7 @@
   (define (if-program c)
     (expr-program '() 'Any (ir-if (ir-call 'fp.is-true (list (ir-lit c (ty-system 'Boolean) #f)) #f)
                                   (ir-lit 1 (ty-system 'Integer) #f) (ir-lit 2 (ty-system 'Integer) #f) #f)))
-  (for ([b '(ir-tree ir-closure)])
+  (for ([b '(ir-tree ir-closure ir-chez)])
     (check-equal? ((program-direct b (if-program #t)) (list pat) (make-env (list pat))) '(1))
     (check-equal? ((program-direct b (if-program #f)) (list pat) (make-env (list pat))) '(2)))
   ;; lowered once per AST and type

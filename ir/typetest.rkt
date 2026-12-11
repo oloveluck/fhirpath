@@ -33,7 +33,7 @@
          (only-in "lower.rkt" literal-type)
          (only-in "fold.rkt" reads-nothing?))
 
-(provide typetest-program verdict)
+(provide typetest-program verdict (rename-out [fhir-name complex-name]))
 
 ;; complex? : Symbol -> Boolean   a registered type whose items are nodes (no primitive)
 (define (complex? S)

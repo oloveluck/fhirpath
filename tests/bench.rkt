@@ -29,13 +29,16 @@
 ;;; and every round must give the first round's, so a change that is fast and wrong fails the run.
 ;;;
 ;;;   racket tests/bench.rkt [rounds]        (default 7; the median round and the least are reported)
-;;; FHIRPATH_EVALUATOR=ir-closure (or ir-tree) runs them through the Core IR (ir.rkt).
+;;; FHIRPATH_EVALUATOR=ir-closure (or ir-tree, ir-chez) runs them through the Core IR (ir.rkt).
+;;; BENCH_COMPILE=1 reports instead what compiling a workload's programs costs: each distinct
+;;; (expression, root type) lowered with every pass once, then compiled from fresh nodes (a fasl copy:
+;;; the back ends keep a compiled form per node) by ir-closure and by ir-chez, the two alternated.
 
 (require racket/list
          (only-in fhir/r4/schemas)
          (only-in fhir/spec-package spec-package-path)
          (only-in "../environment.rkt" make-env)
-         (only-in fhir/model/node fhir-type)
+         (only-in fhir/model/node fhir-type fhir?)
          (only-in "../eval.rkt" eval-fhirpath fp-eval fhirpath-procedure fhirpath-procedure/evaluator)
          (only-in "../ir/optimize.rkt" current-ir-passes pass-order)
          (only-in racket/string string-join) racket/promise
@@ -43,6 +46,11 @@
          (only-in fhir/serialize/from-json from-json)
          (only-in fhir/result/result ok-value)
          (only-in "../parser/parse.rkt" parse-fhirpath)
+         (only-in "../ir.rkt" lowered)
+         (only-in "../ir/closure.rkt" closure-compile)
+         (only-in "../ir/chez.rkt" chez-compile)
+         (only-in fhir/ir/ast expr-program-expr ir-unit-program)
+         (only-in fhir/ir/serialize ir->bytes bytes->ir)
          "material.rkt")
 
 ;; loop-expressions-text : the expressions the loops workload asks of its Bundle (each over the Bundle)
@@ -152,6 +160,41 @@
    (list "loops" (length loops)
          (lambda () (for/sum ([j (in-list loops)]) (outcome ((vector-ref j 2) (vector-ref j 0) (vector-ref j 1)))))))))
 
+;; compile-costs : -> (listof (list name programs closure-ms chez-ms chez-max-ms))   what compiling
+;; each workload's distinct programs costs, per program (ms of CPU time outside collection; the
+;; least of `tries` alternations)
+(define (compile-costs [tries 3])
+  (define m (force material))
+  (define (type-of root) (and (pair? root) (null? (cdr root)) (fhir? (car root)) (fhir-type (car root))))
+  (define passes (current-ir-passes/all))
+  (define (programs pairs)                              ; pairs : (listof (cons ast roots))
+    (remove-duplicates (for/list ([p (in-list pairs)]) (lowered (car p) (type-of (cdr p)) passes)) eq?))
+  (define bundle (car (vector-ref m 7)))
+  (define groups
+    (list (cons "search" (programs (for/list ([j (in-list (vector-ref m 3))]) (cons (cdr j) (list (car j))))))
+          (cons "constraints" (programs (for/list ([j (in-list (vector-ref m 4))]) (cons (vector-ref j 2) (list (vector-ref j 1))))))
+          (cons "suite" (programs (for/list ([t (in-list (vector-ref m 5))]) (cons (car t) (cdr t)))))
+          (cons "union-search" (programs (for/list ([j (in-list (vector-ref m 6))]) (cons (cdr j) (list (car j))))))
+          (cons "loops" (programs (append (for/list ([j (in-list (cdr (vector-ref m 7)))]) (cons (vector-ref j 2) (list (vector-ref j 1))))
+                                          (for/list ([t (in-list loop-expressions-text)]) (cons (parse-fhirpath t) (list bundle))))))))
+  (for/list ([g (in-list groups)] #:when (or (not only) (member (car g) only)))
+    (define ps (cdr g))
+    ;; total : (Expr -> Compiled) -> (values ms ms)   compiling fresh copies of every program: the
+    ;; CPU time of all of them, and the longest one (wall clock: a millisecond is too coarse a CPU clock)
+    (define (total compile)
+      (define xs (for/list ([p (in-list ps)]) (expr-program-expr (ir-unit-program (bytes->ir (ir->bytes p))))))
+      (collect-garbage)
+      (define t0 (cpu))
+      (define longest (for/fold ([l 0]) ([x (in-list xs)])
+                        (define w0 (current-inexact-milliseconds)) (compile x) (max l (- (current-inexact-milliseconds) w0))))
+      (values (- (cpu) t0) longest))
+    (define-values (cl ch chmax)
+      (for/fold ([cl +inf.0] [ch +inf.0] [chmax +inf.0]) ([_ (in-range tries)])
+        (define-values (a _a) (total closure-compile))
+        (define-values (b longest) (total chez-compile))
+        (values (min cl a) (min ch b) (min chmax longest))))
+    (list (car g) (length ps) (/ cl (max 1 (length ps))) (/ ch (max 1 (length ps))) chmax)))
+
 ;; a round runs a workload `passes` times and reports one pass (a pass is a few milliseconds: too
 ;; short to time alone on a machine with neighbours)
 (define passes 20)
@@ -177,6 +220,12 @@
   (define (us ms w) (real->decimal-string (/ (* 1000 ms) (max 1 (cadr w))) 3))
   (cond
     [(not (and core us-core)) (printf "bench: fhir-spec is not installed\n")]
+    [(getenv "BENCH_COMPILE")
+     (for ([r (in-list (compile-costs))])
+       (printf "~a: ~a programs; compiling one: ir-closure ~a ms, ir-chez ~a ms (the longest ~a ms)\n"
+               (list-ref r 0) (list-ref r 1) (real->decimal-string (list-ref r 2) 3)
+               (real->decimal-string (list-ref r 3) 3) (real->decimal-string (list-ref r 4) 1))
+       (flush-output))]
     [(getenv "BENCH_ARMS")
      ;; BENCH_ARMS=compiled:none,ir-closure:all,ir-closure:fold … — the arms in one process, alternated
      ;; BENCH_ALTERNATIONS times (default 5): each workload, then each arm in turn `rounds` rounds, so a

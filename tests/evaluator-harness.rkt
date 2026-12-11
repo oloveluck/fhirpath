@@ -5,7 +5,8 @@
 ;;; The tree walker (`fp-eval/tree`) is the reference; the compiled evaluator (`fp-eval/compiled`),
 ;;; the procedure a consumer holds (`fhirpath-procedure`), and the Core IR's two back ends (ir.rkt:
 ;;; ir-tree and ir-closure, directly, through a procedure, and through fhir/ir/backend's generic
-;;; route with a sink) must give the SAME outcome everywhere: the same items (equal?) or the same
+;;; route with a sink; ir-chez, the code generator, directly, through a procedure, erased, split and
+;;; with the passes) must give the SAME outcome everywhere: the same items (equal?) or the same
 ;;; error (its message). An Outcome is (list 'value items) or (list 'error message). The arms are
 ;;; run by fhir/ir/harness's `differential`, which also verifies (fhir/ir/check) the program each
 ;;; job lowers to. The caller has required the FHIR version's types.
@@ -22,6 +23,7 @@
          (only-in fhir/ir/harness differential ir-case report-differences report-text)
          (only-in "../error.rkt" exn:fp? exn:fp-kind)
          (only-in fhir/ir/backend compile-program run-to-list compiled-direct)
+         (only-in "../ir/chez.rkt" current-split-size)
          (only-in fhir/ir/check verify)
          (only-in fhir/ir/schema-check fhir-step-problem)
          (only-in "../ir/lower.rkt" lower-program)
@@ -32,7 +34,7 @@
 ;; all-passes : the names of every optimization pass, in order
 (define all-passes (map car pass-order))
 
-(provide compare-evaluators check-needs check-tlp check-step-types check-effects arms verified run-arm root-type opt-arms)
+(provide compare-evaluators check-needs check-tlp check-step-types check-effects arms verified run-arm root-type opt-arms chez-arms)
 
 ;; verified : ast Symbol|#f -> (listof Problem)   the program an expression lowers to for a focus of
 ;; this type, held to everything the verifier can ask: addressed, FHIRPath's dialect (the truth rule,
@@ -71,11 +73,17 @@
 ;; opt-arms: the optimization passes (ir/optimize.rkt), translation validation per pass: every pass
 ;; on (both back ends, typed, and erased on ir-closure), and each pass alone on ir-closure
 (define opt-arms '(ir-tree-opt ir-closure-opt ir-closure-opt-erased
-                   ir-closure-opt-types ir-closure-opt-fold ir-closure-opt-scopes ir-closure-opt-fuse))
+                   ir-closure-opt-types ir-closure-opt-fold ir-closure-opt-scopes ir-closure-opt-fuse
+                   ir-closure-opt-hoist ir-tree-opt-hoist ir-closure-opt-empties ir-closure-opt-variants
+                   ir-chez-opt ir-chez-opt-erased))
+;; chez-arms: ir-chez (ir/chez.rkt, the code generator) directly, through a procedure, erased, and
+;; with every subexpression of more than two nodes compiled on its own (`current-split-size` 2:
+;; the large-program route, which the material's programs seldom reach at the default)
+(define chez-arms '(ir-chez ir-chez-procedure ir-chez-erased ir-chez-split))
 (define arms (append '(tree compiled procedure procedure-again eval-fhirpath
                        ir-tree ir-closure ir-tree-procedure ir-closure-procedure ir-closure-procedure-again ir-closure-sink
                        ir-tree-erased ir-closure-erased)
-                     opt-arms))
+                     chez-arms opt-arms))
 
 ;; opt-arm : Arm -> (values Backend (listof PassName) Typed?) | #f   what an optimization arm runs
 (define (opt-arm arm)
@@ -87,6 +95,12 @@
     [(ir-closure-opt-fold) (values 'ir-closure '(fold) #t)]
     [(ir-closure-opt-scopes) (values 'ir-closure '(scopes) #t)]
     [(ir-closure-opt-fuse) (values 'ir-closure '(fuse) #t)]
+    [(ir-closure-opt-hoist) (values 'ir-closure '(hoist) #t)]
+    [(ir-tree-opt-hoist) (values 'ir-tree '(hoist) #t)]
+    [(ir-closure-opt-empties) (values 'ir-closure '(types empties) #t)]
+    [(ir-closure-opt-variants) (values 'ir-closure '(variants) #t)]
+    [(ir-chez-opt) (values 'ir-chez all-passes #t)]
+    [(ir-chez-opt-erased) (values 'ir-chez all-passes #f)]
     [else (values #f #f #f)]))
 
 ;; root-type : Coll -> Symbol | #f   the type the static pass is seeded with
@@ -116,8 +130,17 @@
      (if check
          (outcome (lambda () (eval-fhirpath ast roots #:externals ext #:strict? (eq? check 'strict))))
          (reference ast roots ext check))]
-    [(ir-tree ir-closure)
+    [(ir-tree ir-closure ir-chez)
      (outcome (lambda () (statically!) (fp-eval/ir arm ast roots (make-env roots #:externals ext) (root-type roots))))]
+    [(ir-chez-erased)
+     (outcome (lambda () (statically!) (fp-eval/ir 'ir-chez ast roots (make-env roots #:externals ext) #f)))]
+    [(ir-chez-procedure) (outcome (lambda () ((procedure ast check 'ir-chez) roots ext)))]
+    [(ir-chez-split)
+     (outcome (lambda ()
+                (statically!)
+                (parameterize ([current-split-size 2])
+                  (define-values (c _by) (compile-program (lowered ast (root-type roots)) 'ir-chez))
+                  ((compiled-direct c) roots (make-env roots #:externals ext)))))]
     [(ir-tree-erased ir-closure-erased)
      (outcome (lambda () (statically!) (fp-eval/ir (if (eq? arm 'ir-tree-erased) 'ir-tree 'ir-closure) ast roots
                                                      (make-env roots #:externals ext) #f)))]

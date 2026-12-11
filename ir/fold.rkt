@@ -27,6 +27,14 @@
 ;;; sql-on-fhir's guide test, run with the passes on, lost the note it quotes (2026-12-10).
 ;;;   if <closed test> then a else b  ->  a or b   (the test computed now, as above)
 ;;;
+;;; EMPTIES (fold, run again after it with two rules more; measured on their own, the ceiling's
+;;; multi-base expression, EXPERIMENTS.md). What the types pass makes `{}` reaches further:
+;;;   (each K {} …)  ->  {} (map filter repeat repeat-all find), false (exists any), true (all):
+;;;                      the body never runs, so nothing it would raise or read is skipped
+;;;   {} | X, X | {}  ->  X when X holds at most one item (fhir/ir/effects), else distinct(X): union
+;;;                      is distinct= of its operands appended (operators.rkt), distinct() is
+;;;                      distinct= of one (functions.rkt), and `{}` reads and raises nothing
+;;;
 ;;; SCOPES (administrative-let removal). The lowering puts each eager argument and each union
 ;;; operand in a scope of its own, `(let () x)`, so a defineVariable inside it is not seen outside;
 ;;; each scope costs a fresh variable table at every evaluation. Where x binds nothing (no `binds`
@@ -46,7 +54,7 @@
          (only-in "lower.rkt" literal-type)
          (only-in "tree.rkt" tree-eval))
 
-(provide fold-program scopes-program value->literal closed? reads-nothing?)
+(provide fold-program empties-program scopes-program value->literal closed? reads-nothing?)
 
 ;; ---- what a node's value is, as a literal ----------------------------------------------------------
 ;; value->literal : Item -> Literal | #f   a literal whose value is exactly this item (checked by reading
@@ -106,14 +114,18 @@
 ;; lit : Literal Loc -> Expr
 (define (lit v loc) (ir-lit v (literal-type v) loc))
 (define (lit-is? x v) (match x [(ir-lit (== v) _ _) #t] [_ #f]))
+;; empty-lit? : Expr -> Boolean   `{}`, or a scope holding only it
+(define (empty-lit? x) (match x [(ir-lit 'empty _ _) #t] [(ir-let '() b _) (empty-lit? b)] [_ #f]))
 
 ;; ---- fold ---------------------------------------------------------------------------------------
-;; fold-program : Program Symbol|#f -> Program
-(define (fold-program p root)
+;; fold-program : Program Symbol|#f [#:empties? Boolean] -> Program   with #:empties? the rules for
+;; a loop over nothing and a union with nothing too (the pass `empties`: fold again, with them)
+(define (fold-program p root #:empties? [empties? #f])
   (define of (fhirpath-effects root))
   (define (fold x pl)
     (define cx (place-cx pl))
     (define (pure-one? y) (let ([f (of y cx)]) (and (pure-fx? f) (at-most-one? (fx-card f)) (reads-nothing? y))))
+    (define (distinct-of y l) (if (at-most-one? (fx-card (of y cx))) y (ir-call 'fp.distinct (list y) l)))
     (match x
       [(? ir-lit?) x]
       [(ir-if (? closed? c) a b _)
@@ -122,7 +134,16 @@
       [(ir-lazy-call 'fp.op.or (list (? (lambda (a) (lit-is? a #t))) _) l) (lit #t l)]
       [(ir-lazy-call 'fp.op.and (list (? pure-one?) (? (lambda (b) (lit-is? b #f)))) l) (lit #f l)]
       [(ir-lazy-call 'fp.op.or (list (? pure-one?) (? (lambda (b) (lit-is? b #t)))) l) (lit #t l)]
-      [(? truth?) x]                                   ; a test is a Truth, not a value: never a literal
+      ;; a loop over nothing: its body never runs (it answers its kind's value of no items)
+      [(ir-each (or 'map 'filter 'repeat 'repeat-all 'find) (? empty-lit?) _ _ l) #:when empties? (lit 'empty l)]
+      [(ir-each (or 'exists 'any) (? empty-lit?) _ _ l) #:when empties? (lit #f l)]
+      [(ir-each 'all (? empty-lit?) _ _ l) #:when empties? (lit #t l)]
+      ;; a union with nothing: the other operand's distinct items (union is distinct= of the two
+      ;; appended, operators.rkt; distinct() is distinct= of one), the operand itself when it holds at
+      ;; most one item
+      [(ir-call 'fp.op.union (list (? empty-lit?) y) l) #:when empties? (distinct-of y l)]
+      [(ir-call 'fp.op.union (list y (? empty-lit?)) l) #:when empties? (distinct-of y l)]
+      [(? truth?) x]                                 ; a test is a Truth, not a value: never a literal
       [(? closed?)
        #:when (null? (fx-kinds (of x cx)))
        (define v (computed x))
@@ -131,6 +152,9 @@
       [_ x]))
   (match p
     [(expr-program ps t x) (address-program (expr-program ps t (rewrite x (root-place root) fold)))]))
+
+;; empties-program : Program Symbol|#f -> Program
+(define (empties-program p root) (fold-program p root #:empties? #t))
 
 ;; truth? : Expr -> Boolean   a call of FHIRPath's truth operation
 (define (truth? x) (and (ir-call? x) (eq? (ir-call-op x) 'fp.is-true)))
@@ -150,7 +174,7 @@
   (require rackunit (only-in fhir/r4/schemas) (only-in fhir/ir/print ir->sexp)
            (only-in "../parser/parse.rkt" parse-fhirpath) (only-in "lower.rkt" lower-program))
   (define (folded text [type 'Patient])
-    (match (ir->sexp (fold-program (lower-program (parse-fhirpath text) type) type)) [(list 'expr-program _ _ e) e]))
+    (match (ir->sexp (empties-program (lower-program (parse-fhirpath text) type) type)) [(list 'expr-program _ _ e) e]))
   (define (unscoped text [type 'Patient])
     (match (ir->sexp (scopes-program (lower-program (parse-fhirpath text) type) type)) [(list 'expr-program _ _ e) e]))
   ;; closed arithmetic and comparisons become their value
@@ -181,6 +205,13 @@
   (check-equal? (folded "name.where($this and false)") (folded "name.where(false)"))
   (check-match (folded "name.given and false") `(lazy-call fp.op.and . ,_))     ; several items may raise
   (check-match (folded "active and true") `(lazy-call fp.op.and . ,_))
+  ;; a loop over nothing; a union with nothing
+  (check-equal? (folded "{}.where(active)") '(lit 'empty))
+  (check-equal? (folded "{}.exists(active)") '(lit #f (system Boolean)))
+  (check-equal? (folded "{}.all(active)") '(lit #t (system Boolean)))
+  (check-match (folded "{} | name") `(call fp.distinct . ,_))
+  (check-match (folded "{} | active") `(let () (nav . ,_)))          ; one item: itself (scopes takes the let)
+  (check-match (folded "name.given | {}") `(call fp.distinct . ,_))
   ;; scopes: removed where nothing is defined in them, kept where something is
   (check-equal? (unscoped "substring(1, 2)") '(call fp.substring (var $focus 0 0) (lit 1 (system Integer)) (lit 2 (system Integer))))
   (check-match (unscoped "select(defineVariable('v', 1)).first()") `(call fp.first . ,_))
