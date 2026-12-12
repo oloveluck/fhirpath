@@ -1197,3 +1197,14 @@ it too, where it had the same three lines of its own). Not done: a terminology s
 checks; it requires nothing of this module: the foundation finds it). Over the published guides
 (fhir-examples' `ecosystem/`): 189 of 193 FHIRPath expressions prepared; two call `weight()`, which
 this engine does not have, one is the guide's own typo, one names a CQL definition.
+
+## `=` of two dates of different precision (2026-12-12)
+Found holding cql's `Library/$evaluate` to the reference engine (fhir-examples'
+`ecosystem/library-evaluate.rkt`): `@1993-06-14 = @1974-12-25T14:35:45-05:00` answered empty, where a
+difference is certain. `moment-equal?` (temporal-ops.rkt) answered empty whenever the two precisions
+differed, whatever the values. The specification compares component by component from the year: a
+component both have that differs decides (false) before the precision one side lacks is reached
+(empty). It asks `moment-compare` now, which already walked the components so for `<` and `>`:
+`@2015 = @2014-01` is false, `@2014 = @2014-01` still empty. CQL's `=` reads the same function. Its
+module's test has the three cases. Floors unchanged: R5 1044/1044, R4 932/934, CQL's suite 1820/1823;
+`raco test -p fhirpath` 8,771.

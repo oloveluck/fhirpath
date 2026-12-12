@@ -138,7 +138,9 @@
   (define ta (moment-kind a)) (define tb (moment-kind b))
   (cond
     [(not (eq? (eq? ta 'time) (eq? tb 'time))) 'false]     ; one is Time, the other isn't
-    [(not (= (moment-prec a) (moment-prec b))) 'empty]     ; differing precision -> empty
+    ;; differing precision: the components are compared from the year on, and one that differs
+    ;; decides (false) before the precision one side lacks is reached (empty): @1993-06 = @1974 is false
+    [(not (= (moment-prec a) (moment-prec b))) (if (memv (moment-compare a b) '(-1 1)) 'false 'empty)]
     [else (let ([c (moment-compare a b)])
             (cond [(eq? c 'empty) 'empty] [(= c 0) 'true] [else 'false]))]))
 
@@ -287,6 +289,10 @@
   (require rackunit)
   (check-equal? (moment-equal? (parse-fp-date "2014") (parse-fp-date "2014")) 'true)
   (check-equal? (moment-equal? (parse-fp-date "2014") (parse-fp-date "2014-01")) 'empty)
+  ;; a component that differs decides before the precision one side lacks is reached
+  (check-equal? (moment-equal? (parse-fp-date "2015") (parse-fp-date "2014-01")) 'false)
+  (check-equal? (moment-equal? (parse-fp-date "1993-06-14") (parse-fp-datetime "1974-12-25T14:35:45-05:00")) 'false)
+  (check-equal? (moment-equal? (parse-fp-date "1974-12-25") (parse-fp-datetime "1974-12-25T14:35:45-05:00")) 'empty)
   (check-equal? (moment-compare (parse-fp-date "2014-01-01") (parse-fp-date "2014-02-01")) -1)
   ;; tz normalization: 10:00Z == 12:00+02:00
   (check-equal? (moment-compare (parse-fp-datetime "2014-01-01T10:00:00Z")
