@@ -18,7 +18,10 @@
   ;; item->text : item -> string   for a terminal: FHIR JSON text, or the FHIRPath form
   [item->text (-> any/c string?)]
   ;; item->json : item -> jsexpr   for a JSON answer: FHIR JSON, a JSON number/boolean/string
-  [item->json (-> any/c jsexpr?)]))
+  [item->json (-> any/c jsexpr?)]
+  ;; item->fhir-json : item -> jsexpr   the same, a date, dateTime or time as FHIR JSON writes it
+  ;; (`1980-02-28`, where FHIRPath's literal is `@1980-02-28`)
+  [item->fhir-json (-> any/c jsexpr?)]))
 
 ;; system-text : System value -> string   as FHIRPath writes it
 (define (system-text s)
@@ -45,6 +48,13 @@
                       [(fp-decimal? s) (or (string->number (decimal->string s) 10) (decimal->string s))]
                       [(fp-long? s) (fp-long-v s)]
                       [else (system-text s)]))]))
+
+(define (item->fhir-json v)
+  (define js (item->json v))
+  (if (and (string? js) (not (fhir? v))
+           (let ([s (item->system v)]) (and (not (string? s)) (not (fhir? s)) (value->moment s))))
+      (regexp-replace #rx"^@T?" js "")
+      js))
 
 (module+ test
   (require rackunit (only-in "decimal.rkt" parse-decimal))

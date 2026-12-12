@@ -1180,3 +1180,20 @@ when the IR became the default.
 - What a consumer may see: the walker reads every item a loop tests and a prepared `exists` or
   `first` stops (the fuse pass, weighed by the owner on 2026-12-10), so sql-on-fhir's notes on
   unread values may name more for an expression's first evaluations than for its later ones.
+
+## FHIRPath asked through FHIR's Expression datatype (2026-12-12)
+The fhir repository's `docs/ecosystem-alignment-plan.md`, phase B. `expression.rkt` registers this
+engine with the foundation's seam (`fhir/expression`) as the evaluator of `text/fhirpath`; the
+foundation loads it by name the first time an Expression in that language is asked, so a holder (a
+Questionnaire's calculated value, a trigger's condition) names no engine. Prepared: the text parsed
+and made a `fhirpath-procedure`, read leniently as a constraint is. Run for a Context
+(`fhir/context`): the input is the Context's focus (a typed node, FHIR JSON read leniently by the
+types the program has loaded, a list, or nothing); `%name` reads the Context's variables;
+`%resource`, `%rootResource` and `%context` are the focus unless given. Truth is one Boolean's
+value, one other item true, none or several false. As FHIR JSON each item is `item->fhir-json`
+(render.rkt, new: `item->json` with a date as FHIR writes it; fhir-api's `fhirpath` function uses
+it too, where it had the same three lines of its own). Not done: a terminology service for
+`memberOf()` is not made here (the plan's phase F, with forms). `tests/expression-test.rkt` (27
+checks; it requires nothing of this module: the foundation finds it). Over the published guides
+(fhir-examples' `ecosystem/`): 189 of 193 FHIRPath expressions prepared; two call `weight()`, which
+this engine does not have, one is the guide's own typo, one names a CQL definition.
