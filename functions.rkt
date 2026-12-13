@@ -46,6 +46,7 @@
                   fp-unop? fp-unop-op fp-unop-operand fp-desc? fp-desc-key)
          (only-in fhir/serialize/to-json node->jsexpr)
          (only-in fhir/operation parameters->inputs)
+         (only-in "weight.rkt" extension-weight form-weights code-system-weight)
          (only-in net/base64 base64-encode base64-decode))
 
 (provide (contract-out #:unprotected-submodule unchecked
@@ -132,7 +133,6 @@
           'elementDefinition "FHIR's elementDefinition() needs the StructureDefinition an element was validated against"
           'slice "FHIR's slice() needs the profile the resource was validated against"
           'checkModifiers "FHIR's checkModifiers() needs the profiles in context"
-          'weight "FHIR's weight() needs the ordinal values of a value set"
           ))
 
 ;; ---- reading the subject and the arguments --------------------------------------------------
@@ -529,6 +529,51 @@
                  [(eq? (hash-ref result 'valueBoolean #f) #t) (list #t)]
                  [(value-set-decidable? tx url) (list #f)]
                  [else '()])])))
+;; weight() — the item weight of each code or Coding of the input (weight.rkt has the rule and
+;; where it is from): the element's own, else the form's (`%questionnaire`, when the caller gave
+;; one), else the code system's. An item that is neither, or for which no weight is stated, adds
+;; nothing; a Coding whose code system is not at hand is an error, as is one the form gives two
+;; weights (the same coding weighted differently in two questions: which question the value
+;; answers is not known here).
+(def! 'weight #:min 0 #:max 0
+      (lambda (s a e ev)
+        (define form
+          (let ([x (with-handlers ([exn:fail? (lambda (_) #f)]) (env-lookup-external e "questionnaire"))])
+            (and (pair? x) (fhir? (car x)) (eq? (fhir-type (car x)) 'Questionnaire) (form-json (car x)))))
+        (define (number-item n)
+          (if (exact-integer? n) (integer->decimal n) (or (parse-decimal (number->string n)) (integer->decimal 0))))
+        (append*
+         (for/list ([x (in-list s)])
+           (define own
+             (cond [(fhir? x) (extension-weight (node->jsexpr x))]
+                   [(primitive-type? x) (extension-weight (hasheq 'extension (map node->jsexpr (filter fhir? (element-extension x)))))]
+                   [else #f]))
+           (cond
+             [own (list (number-item own))]
+             [(and (fhir? x) (eq? (fhir-type x) 'Coding))
+              (define j (node->jsexpr x))
+              (define system (hash-ref j 'system #f))
+              (define code (hash-ref j 'code #f))
+              (define in-form (if (and form (string? code)) (form-weights form system code) '()))
+              (cond
+                [(not (string? code)) '()]
+                [(and (pair? in-form) (pair? (cdr in-form)))
+                 (fp-error 'execution (format "weight(): the questionnaire gives ~a|~a several weights (~a)"
+                                              (or system "") code (string-join (map number->string in-form) ", ")))]
+                [(pair? in-form) (list (number-item (car in-form)))]
+                [(not (string? system)) '()]
+                [else
+                 (define w (code-system-weight system code))
+                 (cond [(eq? w 'unresolved)
+                        (fp-error 'execution (format "weight(): the code system ~a is not at hand, and nothing else states a weight for ~a" system code))]
+                       [w (list (number-item w))]
+                       [else '()])])]
+             [else '()])))))
+;; form-json : Questionnaire node -> jsexpr   written once a node
+(define form-jsons (make-weak-hasheq))
+(define (form-json node)
+  (or (hash-ref form-jsons node #f)
+      (let ([j (node->jsexpr node)]) (hash-set! form-jsons node j) j)))
 ;; subsumes(code) / subsumedBy(code) — FHIR's functions over a Coding or CodeableConcept and the
 ;; terminology service given as %terminologies: true when a coding of the input is equivalent to,
 ;; or subsumes (is subsumed by), a coding of the argument in the same code system. "If either the

@@ -1208,3 +1208,24 @@ component both have that differs decides (false) before the precision one side l
 `@2015 = @2014-01` is false, `@2014 = @2014-01` still empty. CQL's `=` reads the same function. Its
 module's test has the three cases. Floors unchanged: R5 1044/1044, R4 932/934, CQL's suite 1820/1823;
 `raco test -p fhirpath` 8,771.
+
+## weight() (2026-12-13)
+From the fhir repository's ecosystem plan, phase F (forms): two of the Structured Data Capture
+guide's forms score themselves with `answer.value.weight().sum()`, and the function was "not
+implemented". `weight.rkt` is the rule, over FHIR JSON, in the guide's order ("Using
+Expressions"): the element's own `itemWeight` (or the older `ordinalValue`) extension; for a
+Coding, the form's — an `answerOption` holding that coding with the extension, or a concept of a
+value set the form contains, in its compose or in its expansion as the `itemWeight` property (R5's
+`contains.property`, and the R4 extension that carries it) —, the form being the `%questionnaire`
+the caller gave; then the code system's (`code-system-weight`: the concept's `itemWeight` property
+or the extension), the code system found by url in `current-data-source`, the registered
+resources, the packages. An item that is no code, or for which nothing states a weight, adds
+nothing; a Coding whose code system is not at hand is an execution error, as the guide asks ("it
+SHOULD cause the expression to fail"), and so is one the form gives two different weights (which
+question a value answers is not known to the function). functions.rkt defines the function;
+ir/catalogue.rkt lists it with the terminology functions (its effect and its cause of raising).
+`itemWeight`'s url comes from the foundation's generated catalogue of that guide's extensions
+(`fhir/questionnaire/sdc/extensions`), not from a string here. expression.rkt sets
+`current-data-source` to the Context's content while an expression runs, so the code system is
+read where the caller says definitions are. `tests/weight-test.rkt` (6 cases), weight.rkt's own
+(17). Floors unchanged: R5 1044/1044, R4 932/934.

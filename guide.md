@@ -123,8 +123,11 @@ file. Resources are read with the workspace's FHIR version (R4 for 4.0.1).
 - `` `mg` is no calendar duration ``: a bare word after a number is a calendar duration (`3 days`);
   a UCUM unit is quoted, `5 'mg'`.
 - `slice() is not implemented here`: FHIR's `htmlChecks()`,
-  `elementDefinition()`, `slice()`, `checkModifiers()` and `weight()` are not; the message says
-  what each would need. FHIRPath 3.0's `duration(value, 'day')` (whole periods),
+  `elementDefinition()`, `slice()` and `checkModifiers()` are not; the message says
+  what each would need. `weight()` is (a questionnaire's score is
+  `item.answer.value.weight().sum()`): the answer's own `itemWeight` extension, else the form
+  given as `%questionnaire`, else the code system's `itemWeight` property; a code system that is
+  not at hand is an error. FHIRPath 3.0's `duration(value, 'day')` (whole periods),
   `difference(value, 'week')` (boundaries crossed, weeks from Sunday) and `pathname()`
   (`Observation.code[0].coding[1]`; `pathname(true)` without the indexer of an element that is no
   list) are.

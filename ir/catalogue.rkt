@@ -132,7 +132,7 @@
   (case name
     [(today now timeOfDay) '(clock)]
     [(resolve pathname) '(data)]
-    [(memberOf subsumes subsumedBy expand validateVS translate) '(terminology)]
+    [(memberOf subsumes subsumedBy expand validateVS translate weight) '(terminology)]
     [(trace) '(trace)]
     [(defineVariable) '(binds)]
     [else '()]))
@@ -152,7 +152,7 @@
 (define (raise-causes name)
   (cond [(memq name cannot-raise) '()]
         [(memq name '(ofType as is)) '(several type)]
-        [(memq name '(memberOf subsumes subsumedBy expand validateVS translate)) '(terminology)]
+        [(memq name '(memberOf subsumes subsumedBy expand validateVS translate weight)) '(terminology)]
         [(memq name '(where all exists)) '(several)]
         [(eq? name 'repeatAll) '(runaway)]
         [(eq? name 'defineVariable) '(name-taken kind)]
@@ -354,7 +354,7 @@
                 (length propagates-subject))
   (check-equal? (op-entry-effects (op-entry-named 'fp.defineVariable)) '(binds may-raise))
   ;; every function of functions.rkt has its entry, and both back ends an implementation
-  (check-equal? (length (function-names)) 124)
+  (check-equal? (length (function-names)) 125)
   (for ([name (in-list (function-names))])
     (define e (op-entry-named (function-id name)))
     (check-not-false e (format "~a has no entry" name))

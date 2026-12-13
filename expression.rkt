@@ -14,10 +14,12 @@
 ;;; Boolean is expected: one Boolean is its value, one other item is true, none or several is not.
 ;;; As FHIR JSON each item is its JSON (a date as FHIR writes it).
 ;;; `memberOf()` and `%terminologies` need a terminology service among the variables; none is
-;;; made here yet.
+;;; made here yet. `weight()` reads the form given as `%questionnaire` and, for a code system, the
+;;; Context's content (set as `current-data-source` while the expression runs).
 
 (require racket/list
          fhir/expression fhir/context
+         (only-in fhir/data-source data-source? current-data-source)
          (only-in fhir/model/node fhir?)
          (only-in fhir/serialize/from-json from-json)
          (only-in fhir/result/result ok? ok-value)
@@ -60,7 +62,12 @@
   (define run (fhirpath-procedure ast 'lenient))
   (lambda (ctx)
     (define roots (focus-items ctx))
-    (run roots (externals ctx roots))))
+    ;; what a function looks up by canonical (weight()'s code system) is read where the Context
+    ;; says definitions are
+    (define content (context-content ctx))
+    (if (data-source? content)
+        (parameterize ([current-data-source content]) (run roots (externals ctx roots)))
+        (run roots (externals ctx roots)))))
 
 ;; truth : Coll -> Boolean
 (define (truth items)

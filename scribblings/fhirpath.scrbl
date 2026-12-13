@@ -445,8 +445,9 @@ item's path, @tt{Observation.code[0].coding[0]} (a computed value has none). Its
 of a FHIR type of the process (or @tt{System.Quantity}), a choice element takes the member its
 value's type names, and the value is held to the type, so an element it lacks or several values
 for an element of one is an error. FHIR's
-@tt{htmlChecks}, @tt{elementDefinition}, @tt{slice}, @tt{checkModifiers} and @tt{weight} are not
-either. Using one is an error that names what it would need: @tt{slice() is not implemented
+@tt{htmlChecks}, @tt{elementDefinition}, @tt{slice} and @tt{checkModifiers} are not
+either (@tt{weight()} is: the item weight of a code, read from the answer's own extension, the
+questionnaire given as @tt{%questionnaire}, or the code system). Using one is an error that names what it would need: @tt{slice() is not implemented
 here: FHIR's slice() needs the profile the resource was validated against}. The others are: @tt{lastIndexOf},
 @tt{coalesce}, @tt{sum}, @tt{min}, @tt{max}, @tt{avg}, @tt{toLong}, @tt{yearOf} …
 @tt{millisecondOf}, @tt{timezoneOffsetOf}, @tt{dateOf}, @tt{timeOf}, @tt{repeatAll}, and the
