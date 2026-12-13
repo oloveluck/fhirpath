@@ -1224,8 +1224,9 @@ nothing; a Coding whose code system is not at hand is an execution error, as the
 SHOULD cause the expression to fail"), and so is one the form gives two different weights (which
 question a value answers is not known to the function). functions.rkt defines the function;
 ir/catalogue.rkt lists it with the terminology functions (its effect and its cause of raising).
-`itemWeight`'s url comes from the foundation's generated catalogue of that guide's extensions
-(`fhir/questionnaire/sdc/extensions`), not from a string here. expression.rkt sets
+Both extensions are read by their definitions in the foundation's generated catalogue of that
+guide's extensions (`fhir/questionnaire/sdc/extensions`: `ext:itemWeight`, `ext:ordinalValue`); no
+url is a string here. expression.rkt sets
 `current-data-source` to the Context's content while an expression runs, so the code system is
 read where the caller says definitions are. `tests/weight-test.rkt` (6 cases), weight.rkt's own
 (17). Floors unchanged: R5 1044/1044, R4 932/934.

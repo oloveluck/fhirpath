@@ -24,7 +24,7 @@
          fhir/data-source
          (only-in fhir/registry registered-resource)
          (only-in fhir/kernel/extension-definition extension-definition-url)
-         (only-in fhir/questionnaire/sdc/extensions ext:itemWeight)
+         (only-in fhir/questionnaire/sdc/extensions ext:itemWeight ext:ordinalValue)
          (only-in fhir/sd/sd-index resolve-canonical-raw))
 
 (provide (contract-out
@@ -37,11 +37,10 @@
           ;; code-system-weight : system code -> Real | #f | 'unresolved
           [code-system-weight (-> string? string? (or/c real? #f 'unresolved))]))
 
-;; `itemWeight` by its definition in the Structured Data Capture guide's catalogue (generated from
-;; the guide's package: the foundation's questionnaire/sdc/extensions.rkt); `ordinalValue` is the
-;; name the extension had before, which that package no longer names
-(define weight-urls (list (extension-definition-url ext:itemWeight)
-                          "http://hl7.org/fhir/StructureDefinition/ordinalValue"))
+;; `itemWeight`, and `ordinalValue` (the name it had before), by their definitions in the
+;; Structured Data Capture guide's catalogue (generated from the guide's package and the packages
+;; it is built on: the foundation's questionnaire/sdc/extensions.rkt). No url is written here.
+(define weight-urls (list (extension-definition-url ext:itemWeight) (extension-definition-url ext:ordinalValue)))
 (define weight-property "http://hl7.org/fhir/concept-properties#itemWeight")
 
 (define (listed j k) (let ([v (if (hash? j) (hash-ref j k '()) '())]) (if (list? v) (filter hash? v) '())))
