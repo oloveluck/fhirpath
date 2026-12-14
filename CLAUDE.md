@@ -1230,3 +1230,11 @@ url is a string here. expression.rkt sets
 `current-data-source` to the Context's content while an expression runs, so the code system is
 read where the caller says definitions are. `tests/weight-test.rkt` (6 cases), weight.rkt's own
 (17). Floors unchanged: R5 1044/1044, R4 932/934.
+
+**FHIR's codes through the generated core sets** (2026-12-14; the fhir repository's CLAUDE.md, "The
+spec-driven sweep, over the core"). The modules where this language meets FHIR name a code of a
+published code system as `(code:<set> "x")` from `fhir/core/r4/codes` or `fhir/core/r5/codes`
+(generated from the core packages), a core extension by `ext:<name>` from `fhir/core/r4/extensions`,
+and a set's codes by `code-set-codes` where a list was typed. `tests/spec-driven-test.rkt` holds
+them to it, each exception named with its reason; the language's own words (lexer, parser,
+printer, editor support) are not held. No answer changed.

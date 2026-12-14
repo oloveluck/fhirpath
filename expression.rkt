@@ -18,6 +18,7 @@
 ;;; Context's content (set as `current-data-source` while the expression runs).
 
 (require racket/list
+         (only-in fhir/core/r4/codes code:expression-language)   ; generated from the core package
          fhir/expression fhir/context
          (only-in fhir/data-source data-source? current-data-source)
          (only-in fhir/model/node fhir?)
@@ -75,4 +76,4 @@
        (let ([s (item->system (car items))]) (if (boolean? s) s #t))))
 
 (define fhirpath-evaluator (evaluator prepare truth (lambda (items) (map item->fhir-json items))))
-(register-evaluator! '("text/fhirpath") fhirpath-evaluator)
+(register-evaluator! (list (code:expression-language "text/fhirpath")) fhirpath-evaluator)

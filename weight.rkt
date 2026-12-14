@@ -21,6 +21,9 @@
 ;;; among the registered resources (fhir/registry), then in the packages in context.
 
 (require racket/contract racket/list
+         ;; concept-properties (R5's: `itemWeight` is R5's), generated from the core package
+         (only-in fhir/core/r5/codes codes:concept-properties code:concept-properties)
+         (only-in fhir/kernel/code-set code-system-of)
          fhir/data-source
          (only-in fhir/registry registered-resource)
          (only-in fhir/kernel/extension-definition extension-definition-url)
@@ -41,7 +44,9 @@
 ;; Structured Data Capture guide's catalogue (generated from the guide's package and the packages
 ;; it is built on: the foundation's questionnaire/sdc/extensions.rkt). No url is written here.
 (define weight-urls (list (extension-definition-url ext:itemWeight) (extension-definition-url ext:ordinalValue)))
-(define weight-property "http://hl7.org/fhir/concept-properties#itemWeight")
+(define weight-property
+  (string-append (code-system-of codes:concept-properties (code:concept-properties "itemWeight"))
+                 "#" (code:concept-properties "itemWeight")))
 
 (define (listed j k) (let ([v (if (hash? j) (hash-ref j k '()) '())]) (if (list? v) (filter hash? v) '())))
 
@@ -92,11 +97,11 @@
 (define (property-weight entry)
   (define (number j) (let ([v (or (hash-ref j 'valueDecimal #f) (hash-ref j 'valueInteger #f))]) (and (real? v) v)))
   (or (for/or ([p (in-list (listed entry 'property))])
-        (and (equal? (hash-ref p 'code #f) "itemWeight") (number p)))
+        (and (equal? (hash-ref p 'code #f) (code:concept-properties "itemWeight")) (number p)))
       (for/or ([e (in-list (listed entry 'extension))])
         (and (equal? (hash-ref e 'url #f) carried-property)
              (let ([parts (listed e 'extension)])
-               (and (for/or ([x (in-list parts)]) (and (equal? (hash-ref x 'url #f) "code") (equal? (hash-ref x 'valueCode #f) "itemWeight")))
+               (and (for/or ([x (in-list parts)]) (and (equal? (hash-ref x 'url #f) "code") (equal? (hash-ref x 'valueCode #f) (code:concept-properties "itemWeight"))))
                     (for/or ([x (in-list parts)]) (and (equal? (hash-ref x 'url #f) "value") (number x)))))))))
 
 ;; code-system-at : url -> CodeSystem | #f
@@ -123,7 +128,7 @@
      ;; the property's code is whatever the code system calls it: the one whose uri is FHIR's, else
      ;; one named itemWeight
      (define names
-       (cons "itemWeight"
+       (cons (code:concept-properties "itemWeight")
              (for/list ([p (in-list (listed cs 'property))] #:when (equal? (hash-ref p 'uri #f) weight-property))
                (hash-ref p 'code #f))))
      (define concept (concept-of cs code))

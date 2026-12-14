@@ -20,6 +20,10 @@
 ;;; A function on a missing or empty input answers '(); a singleton is demanded with `sing`.
 
 (require racket/contract racket/list racket/string racket/math racket/date
+         ;; FHIR's own codes and extensions, generated from the core packages (fhir/codegen/guide.rkt)
+         (only-in fhir/core/r5/codes code:concept-subsumption-outcome)
+         (only-in fhir/core/r4/extensions ext:valueset-unclosed)
+         (only-in fhir/kernel/extension-definition extension-definition-url)
          (submod "error.rkt" unchecked)
          (only-in fhir/model/node fhir? fhir-type fhir-ref fhir-fields)
          (only-in fhir/model/base primitive-type? element-extension element-id)
@@ -612,8 +616,8 @@
        (cond [(for/or ([o (in-list outcomes)]) (member o wanted)) (list #t)]
              [(memq #f outcomes) '()]
              [else (list #f)])])))
-(def! 'subsumes #:min 1 #:max 1 (subsumption 'subsumes '("equivalent" "subsumes")))
-(def! 'subsumedBy #:min 1 #:max 1 (subsumption 'subsumedBy '("equivalent" "subsumed-by")))
+(def! 'subsumes #:min 1 #:max 1 (subsumption 'subsumes (list (code:concept-subsumption-outcome "equivalent") (code:concept-subsumption-outcome "subsumes"))))
+(def! 'subsumedBy #:min 1 #:max 1 (subsumption 'subsumedBy (list (code:concept-subsumption-outcome "equivalent") (code:concept-subsumption-outcome "subsumed-by"))))
 
 ;; parameter-named : Coll|any string -> jsexpr|#f   the named parameter of a Parameters answer
 (define (parameter-named answer name)
@@ -633,7 +637,7 @@
   (and (hash? expansion)
        (pair? (hash-ref expansion 'contains '()))
        (not (for/or ([x (in-list (hash-ref expansion 'extension '()))])
-              (equal? (hash-ref x 'url #f) "http://hl7.org/fhir/StructureDefinition/valueset-unclosed")))))
+              (equal? (hash-ref x 'url #f) (extension-definition-url ext:valueset-unclosed))))))
 (def! 'conformsTo #:min 1 #:max 1
       (lambda (s a e ev)
         (define url (str1 (car a)))
