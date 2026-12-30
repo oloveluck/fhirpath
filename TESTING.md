@@ -1,6 +1,7 @@
 # Testing fhirpath
 
-The official suites are vendored (`tests/vendor`) and each run is held to a floor that only rises.
+The official suites are vendored (`tests/vendor`) and each run is held to a floor that only rises. Units
+of measure are the [ucum](https://github.com/oloveluck/ucum) package's, and so are UCUM's tests.
 
 ## Results
 
@@ -8,7 +9,6 @@ The official suites are vendored (`tests/vendor`) and each run is held to a floo
 |---|---|
 | HL7 FHIRPath suite, R5 | 1044/1044 (3 tests skipped: their input files are not in the suite) |
 | HL7 FHIRPath suite, R4 | 932/934 (1 skipped for the same reason) |
-| UCUM functional tests (FHIR/Ucum-java) | 573/573, every section, compared at the suite's own significant digits |
 | The guide (`tests/guide-test.rkt`) | every cheat-sheet expression in guide.md parses; its worked examples' transcript is exactly what `raco fhirpath` prints over the guide's two resources | passes |
 | The manual (`tests/docs-test.rkt`) | scribblings/fhirpath.scrbl renders with no broken reference to its own sections or bindings | passes |
 | FHIR's SearchParameters (`tests/search-parameters-test.rkt`) | every expression of the R5 core package passes the static check for each of its base types (a parameter of several types is a union of paths, each rooted at its type) | 1954/1980 pairs; the 26 are the package's own (`date` writes Appointment's branch without its type) |
@@ -35,6 +35,5 @@ installed; without it the floor is 1041.
 raco test .                 # unit tests, in every module
 raco fhirpath --tck r5      # the R5 suite (floor 1044)
 raco fhirpath --tck r4      # the R4 suite (floor 932)
-raco fhirpath --ucum-tck    # the UCUM tests (floor 573)
 racket tests/bench.rkt      # what an evaluation costs (EXPERIMENTS.md says how to read it)
 ```

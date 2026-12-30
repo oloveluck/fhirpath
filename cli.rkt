@@ -7,7 +7,6 @@
 ;;;       resource the expression runs over the empty collection) and print one result per line
 ;;;       (primitives as text, complex items as FHIR JSON)
 ;;;   raco fhirpath --tck [r5|r4]      run the official HL7 FHIRPath suite (floor-ratcheted; exit 1 on regression)
-;;;   raco fhirpath --ucum-tck [-v]    run the official UCUM functional tests (floor-ratcheted)
 ;;; Exit codes: 0 ok · 1 FHIRPath error / regression · 2 usage.
 
 (require (only-in fhirpath/render item->text)
@@ -74,7 +73,7 @@
         [else (values "r5" args)]))
 
 (define (usage [code 2])                             ; --help: stdout, exit 0
-  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]   (R5 unless said; --r4, --r5, --r6 for short)\n       raco fhirpath --tck [r5|r4]\n       raco fhirpath --ucum-tck [-v]\n")
+  ((if (zero? code) printf eprintf) "usage: raco fhirpath '<expression>' [resource.json] [--fhir-version 4.0.1|5.0.0|6.0.0-ballot4]   (R5 unless said; --r4, --r5, --r6 for short)\n       raco fhirpath --tck [r5|r4]\n")
   (exit code))
 
 (module+ main
@@ -96,9 +95,6 @@
      (define v (if (pair? (cdr args)) (cadr args) "r5"))
      (unless (member v '("r4" "r5")) (usage))
      (dynamic-require `(submod ,(string->symbol (string-append "fhirpath/tests/run-" v)) main) #f)]
-    [(equal? (car args) "--ucum-tck")
-     (parameterize ([current-command-line-arguments (list->vector (cdr args))])
-       (dynamic-require '(submod fhirpath/tests/run-ucum main) #f))]
     [(regexp-match? #rx"^-" (car args)) (usage)]
     [else
      (define-values (version rest) (version-argument args))

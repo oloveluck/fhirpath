@@ -6,7 +6,7 @@
           (for-label racket/base racket/contract
                      fhirpath/parser/parse fhirpath/eval fhirpath/value fhirpath/print
                      fhirpath/analyze fhirpath/needs fhirpath/terminology fhirpath/environment
-                     fhirpath/decimal fhirpath/quantity fhirpath/ucum fhirpath/temporal-ops
+                     fhirpath/decimal fhirpath/quantity fhirpath/temporal-ops
                      fhirpath/types fhirpath/error fhirpath/render fhirpath/workspace fhirpath/support))
 @; fp, sh : an expression or a command in a sentence, exactly as typed (tt would turn -- into a dash
 @; and 'x' into curly quotes)
@@ -324,8 +324,7 @@ The command evaluates one expression over one resource.
       (list @sh{raco fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
       (list @sh{raco fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
       (list @sh{raco fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")
-      (list @sh{raco fhirpath --tck [r5|r4]} "run HL7's FHIRPath test suite (r5 when not said)")
-      (list @sh{raco fhirpath --ucum-tck [-v]} "run UCUM's functional tests"))]
+      (list @sh{raco fhirpath --tck [r5|r4]} "run HL7's FHIRPath test suite (r5 when not said)"))]
 
 How a value is printed: text as itself; a number, a date, a quantity or true/false the way FHIRPath
 writes it (@tt{152}, @tt{@"@"1974-12-25}, @fp{5 'mg'}, @tt{true}); an item that has parts of its own
@@ -527,12 +526,13 @@ FHIR type is a typed node; the definitions of one FHIR version's types (R4, R5, 
 
 @section{How it is tested}
 
-Against the suites HL7 and UCUM publish, kept in the repository as published:
+Against the suites HL7 publishes, kept in the repository as published:
 
 @itemlist[
 @item{HL7's FHIRPath suite for R5: all 1044 tests pass. For R4: 932 of 934; the two that do not are
 described under Limits.}
-@item{UCUM's functional tests (validity, display names, conversion, arithmetic on units): all 573.}
+@item{Units of measure are read and converted by the @hyperlink["https://oloveluck.github.io/ucum/"]{ucum}
+package, which passes all 573 of UCUM's functional tests.}
 @item{Beside HL7's Java engine, on 172,527 pairs of a published expression (or one changed in a
 small way) and a published resource, and then on 142,488 more from two other guides that nobody
 read. On those the two give the same answer on 90 in 100 pairs; on 99.5 in 100 when the
@@ -558,7 +558,7 @@ grammar with those two written in. The same is done with the grammar ported to a
 generator (55,965 texts) and with the token rules as a generated lexer (806,019 texts, every
 string of up to four characters among them).}]
 
-@sh{raco fhirpath --tck r5}, @sh{raco fhirpath --tck r4} and @sh{raco fhirpath --ucum-tck} run the
+@sh{raco fhirpath --tck r5} and @sh{raco fhirpath --tck r4} run the
 suites; each fails if the count drops below what it was. @sh{raco test .} in the repository runs
 the unit tests that every module carries. The repository's @tt{TESTING.md} has the table.
 
@@ -815,22 +815,9 @@ compare equal; rounding is half away from zero, as FHIRPath's @tt{round}.}
 @defproc[(quantity-add [a fp-quantity?] [b fp-quantity?]) (or/c fp-quantity? #f)]
 @defproc[(quantity-sub [a fp-quantity?] [b fp-quantity?]) (or/c fp-quantity? #f)]
 @defproc[(quantity->string [q fp-quantity?]) string?])]{
-Comparison and arithmetic convert through UCUM; @racket['empty] or @racket[#f] when the units are not
+Comparison and arithmetic convert through the @hyperlink["https://oloveluck.github.io/ucum/"]{ucum} package; @racket['empty] or @racket[#f] when the units are not
 commensurable. Calendar years and months compare only with the same keyword. Equivalence rounds both
 to the least precision. Rendering is @fp{value 'unit'}, or @tt{value unit} for a calendar duration.}
-
-@subsubsection[#:style 'unnumbered]{@tt{fhirpath/ucum}}
-@defmodule[fhirpath/ucum]
-
-@defproc[(ucum-valid? [unit string?]) boolean?]{Parses per the UCUM syntax with every atom known. Special units such as @tt{Cel} are valid though they have no linear canonical form.}
-@defproc[(ucum-suggestion [unit string?]) string?]{For a unit that is not UCUM, what to write
-instead, as the end of a message: @racket[(ucum-suggestion "mmHg")] is
-@racket[" (mercury is written mm[Hg])"], @racket[(ucum-suggestion "msec")] is
-@racket[" (did you mean `ms`?)"]. The validator, FHIR Shorthand and CQL all say it this way.}
-@defproc[(ucum-canonical [unit string?]) (or/c (cons/c rational? vector?) #f)]{The magnitude and 7-dimension vector of a unit, or @racket[#f] for a special unit.}
-@defproc[(ucum-commensurable? [u1 string?] [u2 string?]) boolean?]
-@defproc[(ucum-convert [value rational?] [from string?] [to string?]) (or/c rational? #f)]{Exact: @racket[(ucum-convert 4 "g" "mg")] is @racket[4000].}
-@defproc[(ucum-display [unit string?]) (or/c string? #f)]{The display name the UCUM suite expects: @racket["m3.kg-1"] gives @racket["(meter ^ 3) * (kilogram ^ -1)"].}
 
 @subsubsection[#:style 'unnumbered]{@tt{fhirpath/temporal-ops}}
 @defmodule[fhirpath/temporal-ops]

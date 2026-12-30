@@ -25,13 +25,12 @@
          (only-in fhirpath/navigate navigate)
          (only-in fhirpath/types known-type?)
          (only-in fhirpath/regex regex-matches?)
-         (only-in fhirpath/ucum ucum-valid?)
          (only-in fhirpath/analyze analyze))
 
 ;; the engine's modules: each provides an `unchecked` submodule
 (define engine-modules
   '("error" "value" "decimal" "temporal-ops" "environment" "quantity" "equality" "operators"
-    "functions" "navigate" "types" "regex" "ucum" "analyze"))
+    "functions" "navigate" "types" "regex" "analyze"))
 
 ;; refused-from-outside? : (-> Any) -> Boolean   does the call raise a contract violation that blames
 ;; this module (the caller), not the engine?
@@ -53,7 +52,6 @@
   (check-true (refused-from-outside? (lambda () (navigate 'not-a-list 'name))))
   (check-true (refused-from-outside? (lambda () (known-type? "Patient"))))
   (check-true (refused-from-outside? (lambda () (regex-matches? 1 "a"))))
-  (check-true (refused-from-outside? (lambda () (ucum-valid? 5))))
   (check-true (refused-from-outside? (lambda () (analyze #f "Patient"))))
   ;; a good argument still answers as before
   (check-equal? (item->system 5) 5))

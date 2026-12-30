@@ -10,9 +10,8 @@ The CLI is `cli.rkt` (`raco fhirpath`); the conformance runner(s) live in `tests
 A from-scratch engine in `fhirpath/`, evaluating over the typed `fhir` node model. Layers:
 `parser/` (brag precedence-cascade grammar + br-parser-tools lexer + prefab AST), `value.rkt`
 (item/collection model + System types + `item->system`), `decimal.rkt` (exact + scale),
-`temporal-ops.rkt` (partial Date/Time/DateTime: compare/equal/arith/boundary), `quantity.rkt` +
-`ucum.rkt` (a compact UCUM engine ported from `ucum-essence.xml` — exact canonicalization/
-conversion), `types.rkt` (FHIR ancestry from the registry + System lattice + is/as/ofType),
+`temporal-ops.rkt` (partial Date/Time/DateTime: compare/equal/arith/boundary), `quantity.rkt`
+(over the `ucum` package: the unit of a quantity is an expression of that language), `types.rkt` (FHIR ancestry from the registry + System lattice + is/as/ofType),
 `navigate.rkt` (schema-driven, value[x] choice, resource-root, `_field` extensions), `equality.rkt`
 (= ~ 3-valued + set ops), `operators.rkt`, `functions.rkt` (the full library), `environment.rkt`
 (`$this/$index/$total`, `%` externals, defineVariable via a shared mutable scope), `eval.rkt`.
@@ -1238,3 +1237,11 @@ published code system as `(code:<set> "x")` from `fhir/core/r4/codes` or `fhir/c
 and a set's codes by `code-set-codes` where a list was typed. `tests/spec-driven-test.rkt` holds
 them to it, each exception named with its reason; the language's own words (lexer, parser,
 printer, editor support) are not held. No answer changed.
+
+## UCUM is a package of its own (2026-12-30)
+`ucum.rkt`, the essence and UCUM's functional tests are `oloveluck/ucum` (history kept; its CLAUDE.md,
+"One reading", has what changed), and this package depends on it: `quantity.rkt` requires `(submod ucum
+unchecked)`. What the sections above say of `ucum.rkt` and `raco fhirpath --ucum-tck` is there now
+(`raco ucum --tck`). `fhirpath/ucum` is a re-export for rules written against that name.
+A quantity whose unit has round brackets now compares: `24 'mg/(kg.d)' = 1 'mg/kg/h'` is true (it was
+empty), and one whose unit is no UCUM (`g/12h`) compares only with the same text (quantity.rkt's tests).

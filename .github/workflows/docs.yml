@@ -29,14 +29,14 @@ jobs:
         run: |
           raco pkg install --no-docs --batch --auto \
             "$PWD" \
+            "https://github.com/oloveluck/ucum.git" \
             "https://github.com/oloveluck/fhir.git?path=fhir" \
             "https://github.com/oloveluck/fhir.git?path=fhir-spec"
-      - name: The FHIRPath and UCUM conformance suites (floor-ratcheted) and the smoke tests
+      - name: The FHIRPath conformance suites (floor-ratcheted) and the smoke tests
         run: |
-          raco test support.rkt eval.rkt functions.rkt operators.rkt equality.rkt decimal.rkt temporal-ops.rkt ucum.rkt types.rkt analyze.rkt print.rkt parser/parse.rkt parser/lexer.rkt parser/descent.rkt
+          raco test support.rkt eval.rkt functions.rkt operators.rkt equality.rkt decimal.rkt temporal-ops.rkt quantity.rkt types.rkt analyze.rkt print.rkt parser/parse.rkt parser/lexer.rkt parser/descent.rkt
           raco fhirpath --tck r5
           raco fhirpath --tck r4
-          raco fhirpath --ucum-tck
       # HL7's own grammar, asked of ANTLR: tests/vendor/fhirpath.g4 given to the ANTLR tool, its lexer
       # and parser held to this package's tokenizer and parser over the test corpus; and the
       # tokenizer held to the published token rules. The jar is pinned by its SHA-256.

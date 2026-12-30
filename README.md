@@ -19,7 +19,7 @@ $ fhirpath "Patient.birthDate < today() - 18 years" patient.json
 true
 ```
 
-It reads FHIR R4 and R5 resources and understands units of measure (UCUM), so
+It reads FHIR R4 and R5 resources and understands units of measure (UCUM, through [ucum](https://github.com/oloveluck/ucum)), so
 `1 'kg' = 1000 'g'` is true.
 
 ## Install

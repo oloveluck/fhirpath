@@ -1,15 +1,16 @@
 #lang racket/base
 
-;;; quantity.rkt — FHIRPath System.Quantity (basic). Full UCUM conversion arrives in ucum/ (B5);
-;;; for now: literal construction, calendar-duration normalization, same-dimension comparison, and
-;;; value+unit rendering. UCUM cross-unit conversion is wired here once the engine lands.
+;;; quantity.rkt — FHIRPath's System.Quantity: a decimal and a unit. The unit is an expression of the
+;;; UCUM language (the `ucum` package: what it means, its canonical form) or a calendar duration's word
+;;; (`day`), which is FHIRPath's own. Here: the calendar words and the UCUM units the exact ones stand
+;;; for, comparison and equivalence, addition in the left side's unit, rendering.
 
 (require racket/contract
          (only-in (submod "value.rkt" unchecked) fp-quantity fp-quantity? fp-quantity-value fp-quantity-unit
                   fp-quantity-calendar?)
          (only-in (submod "decimal.rkt" unchecked) fp-decimal fp-decimal? decimal-cmp decimal->string decimal-add
                   decimal-sub decimal->exact decimal-precision integer->decimal parse-decimal)
-         (only-in (submod "ucum.rkt" unchecked) ucum-canonical ucum-commensurable?)
+         (only-in (submod ucum unchecked) ucum-canonical)
          (only-in "parser/ast.rkt" calendar-word?))
 
 (provide
@@ -100,3 +101,15 @@
   (if (fp-quantity-calendar? q)
       (string-append v " " (fp-quantity-unit q))
       (string-append v " '" (fp-quantity-unit q) "'")))
+
+(module+ test
+  (require rackunit (only-in "decimal.rkt" parse-decimal))
+  (define (q value unit) (make-quantity (parse-decimal value) unit))
+  (check-equal? (quantity-compare (q "1" "kg") (q "1000" "g")) 0)
+  (check-equal? (quantity-compare (q "7" "days") (q "1" "wk")) 0)
+  (check-equal? (quantity-compare (q "1" "kg") (q "1" "s")) 'empty)
+  ;; a unit in round brackets; a text that is no unit, comparable with itself alone
+  (check-equal? (quantity-compare (q "24" "mg/(kg.d)") (q "1" "mg/kg/h")) 0)
+  (check-equal? (quantity-compare (q "1" "g/12h") (q "2" "g/12h")) -1)
+  (check-equal? (quantity-compare (q "1" "g/12h") (q "1" "g/(12.h)")) 'empty)
+  (check-equal? (quantity->string (quantity-add (q "1" "kg") (q "500" "g"))) "1.5 'kg'"))

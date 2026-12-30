@@ -3,7 +3,7 @@
 FHIRPath navigates and tests the inside of a resource: "the official name's given names", "is any
 component's value over 140". An expression reads a collection and answers a collection; FHIR uses it
 for invariants, search parameters, mappings and CQL's paths. This engine passes HL7's suites (R5 1044
-of 1044, R4 932 of 934) and UCUM's (573 of 573).
+of 1044, R4 932 of 934).
 
 This guide is for writing FHIRPath here: the language in brief, worked examples with their answers,
 the ways to run it, and what to do when something goes wrong.

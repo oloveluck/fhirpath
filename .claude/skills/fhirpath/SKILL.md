@@ -69,7 +69,6 @@ Load a version tower, read the resource as a typed node, evaluate:
 ```
 raco fhirpath --tck r5      # HL7's R5 suite: 1044/1044 (floor-ratcheted; exit 1 on a regression)
 raco fhirpath --tck r4      # R4: 932/934 (the 2 are named in the manual's Limits)
-raco fhirpath --ucum-tck    # UCUM's functional tests: 573/573
 ```
 `CLAUDE.md` is the architecture; `TESTING.md` the suites. The engine is shared by cql, fml, fsh, the
 validator and the server, so a change must keep every floor; `tests/guide-test.rkt` keeps guide.md's
