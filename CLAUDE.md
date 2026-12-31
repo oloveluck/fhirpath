@@ -1245,3 +1245,10 @@ unchecked)`. What the sections above say of `ucum.rkt` and `raco fhirpath --ucum
 (`raco ucum --tck`). `fhirpath/ucum` is a re-export for rules written against that name.
 A quantity whose unit has round brackets now compares: `24 'mg/(kg.d)' = 1 'mg/kg/h'` is true (it was
 empty), and one whose unit is no UCUM (`g/12h`) compares only with the same text (quantity.rkt's tests).
+
+## Quantities as UCUM defines them (2026-12-31)
+`ucum` holds the specification's rules on prefixes, arbitrary and special units (its CLAUDE.md, "As the
+specification says"); `quantity.rkt` compares two quantities by `ucum-amount`, so `37 'Cel' = 98.6
+'[degF]'` is true (it was empty) and `1 '[IU]' = 1 'mol'` is empty (it was true). An amount that is a
+float (most values of `[pH]` or a decibel) decides no comparison across units: empty, as before; `~`
+converts it, since equivalence rounds. Adding temperatures stays empty: a scale has no sum.

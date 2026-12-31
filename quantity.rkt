@@ -10,7 +10,7 @@
                   fp-quantity-calendar?)
          (only-in (submod "decimal.rkt" unchecked) fp-decimal fp-decimal? decimal-cmp decimal->string decimal-add
                   decimal-sub decimal->exact decimal-precision integer->decimal parse-decimal)
-         (only-in (submod ucum unchecked) ucum-canonical)
+         (only-in (submod ucum unchecked) ucum-canonical ucum-amount ucum-convert)
          (only-in "parser/ast.rkt" calendar-word?))
 
 (provide
@@ -55,10 +55,12 @@
 ;; the comparability key when UCUM can't canonicalize (calendar year/month, unknown units)
 (define (raw-key q) (if (fp-quantity-calendar? q) (normalize-calendar (fp-quantity-unit q)) (fp-quantity-unit q)))
 
-;; canonicalize a quantity to (cons magnitude*value dim-vector), or #f
+;; canonicalize a quantity to (cons amount Dimension), or #f. A temperature's is exact, so 37 'Cel' is
+;; 98.6 '[degF]'; an amount that is a float (most values of a logarithm, `[pH]`) decides no equality
+;; and is #f: such a quantity compares with one of its own unit, by value
 (define (canon q)
-  (define c (ucum-canonical (ucum-unit q)))
-  (and c (cons (* (decimal->exact (fp-quantity-value q)) (car c)) (cdr c))))
+  (define amount (ucum-amount (decimal->exact (fp-quantity-value q)) (ucum-unit q)))
+  (and amount (exact? (car amount)) amount))
 
 ;; -1|0|1|'empty (empty = not commensurable)
 (define (quantity-compare a b)
@@ -75,11 +77,9 @@
   (and conv
        (let ([p (min (decimal-precision (fp-quantity-value a)) (decimal-precision (fp-quantity-value b)))])
          (= (round-to (decimal->exact (fp-quantity-value a)) p) (round-to conv p)))))
-(define (convert-value b a)          ; b's magnitude expressed in a's unit (exact), or #f
-  (define ca (ucum-canonical (ucum-unit a))) (define cb (ucum-canonical (ucum-unit b)))
-  (cond [(and ca cb (equal? (cdr ca) (cdr cb)))
-         (/ (* (decimal->exact (fp-quantity-value b)) (car cb)) (car ca))]
-        [(equal? (raw-key a) (raw-key b)) (decimal->exact (fp-quantity-value b))]
+(define (convert-value b a)          ; b's magnitude expressed in a's unit, or #f
+  (cond [(equal? (raw-key a) (raw-key b)) (decimal->exact (fp-quantity-value b))]
+        [(ucum-convert (decimal->exact (fp-quantity-value b)) (ucum-unit b) (ucum-unit a)) => inexact->exact]
         [else #f]))
 (define (round-to r p) (let ([f (expt 10 p)]) (/ (round (* r f)) f)))
 
@@ -112,4 +112,16 @@
   (check-equal? (quantity-compare (q "24" "mg/(kg.d)") (q "1" "mg/kg/h")) 0)
   (check-equal? (quantity-compare (q "1" "g/12h") (q "2" "g/12h")) -1)
   (check-equal? (quantity-compare (q "1" "g/12h") (q "1" "g/(12.h)")) 'empty)
+  ;; temperatures are scales: compared through what they measure, not added across scales
+  (check-equal? (quantity-compare (q "37" "Cel") (q "98.6" "[degF]")) 0)
+  (check-equal? (quantity-compare (q "38.5" "Cel") (q "100.4" "[degF]")) 1)
+  (check-equal? (quantity-compare (q "37" "Cel") (q "37" "s")) 'empty)
+  (check-false (quantity-add (q "37" "Cel") (q "1" "[degF]")))
+  (check-equal? (quantity-compare (q "7.4" "[pH]") (q "7.35" "[pH]")) 1)
+  (check-equal? (quantity-compare (q "7.4" "[pH]") (q "0.04" "umol/L")) 'empty)
+  (check-true (quantity-equiv? (q "7.4" "[pH]") (q "0.04" "umol/L")))
+  ;; an arbitrary unit compares with itself alone; a prefix on a unit that takes none is no unit
+  (check-equal? (quantity-compare (q "5" "m[IU]/mL") (q "5" "[IU]/L")) 0)
+  (check-equal? (quantity-compare (q "1" "[IU]") (q "1" "mol")) 'empty)
+  (check-equal? (quantity-compare (q "1" "k[in_i]") (q "1000" "[in_i]")) 'empty)
   (check-equal? (quantity->string (quantity-add (q "1" "kg") (q "500" "g"))) "1.5 'kg'"))
