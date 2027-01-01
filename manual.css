@@ -1,0 +1,58 @@
+/* Additions to Scribble's manual style for this family's documentation.
+   Commands and their output are shown as they are printed, so a line can be
+   wider than the text column: such a block scrolls sideways instead of running
+   off the page, and is set apart from the prose around it. */
+
+table.SVerbatim {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.6em 0;
+  padding: 0.6em 0.9em;
+  background: #f6f6f4;
+  border-left: 3px solid #d8d8d2;
+}
+
+table.SVerbatim p {
+  margin: 0;
+}
+
+.SCodeFlow {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Look-up tables: a line between rows and air around each cell, so that a cell of several lines
+   reads as one row. */
+table.boxed:not(.RBoxed) {
+  background: none;
+  border-top: 1px solid #b8b8b0;
+}
+
+table.boxed:not(.RBoxed) td {
+  vertical-align: top;
+  padding: 0.4em 0.7em 0.4em 0;
+  border-bottom: 1px solid #e2e2dc;
+}
+
+table.boxed:not(.RBoxed) td p {
+  margin: 0;
+}
+
+/* Scribble prints Racket's version at the top of a page; on these pages it reads as the tool's. */
+.versionbox {
+  display: none;
+}
+
+/* "package: x" links to Racket's package catalogue, which these packages are not in. */
+.RpackageSpec {
+  display: none;
+}
+
+/* The contents are in the sidebar when there is one; in the page only where there is not. */
+@media all and (min-width: 721px) {
+  .maincolumn table:has(a.toptoclink) {
+    display: none;
+  }
+}
