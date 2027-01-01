@@ -9,7 +9,8 @@
 ;;;   raco fhirpath --tck [r5|r4]      run the official HL7 FHIRPath suite (floor-ratcheted; exit 1 on regression)
 ;;; Exit codes: 0 ok · 1 FHIRPath error / regression · 2 usage.
 
-(require (only-in fhirpath/render item->text)
+(require (only-in fhir/subcommands run-from-source)
+         (only-in fhirpath/render item->text)
          json
          (only-in fhirpath/parser/parse parse-fhirpath)
          (only-in fhirpath/eval eval-fhirpath)
@@ -94,7 +95,7 @@
     [(equal? (car args) "--tck")
      (define v (if (pair? (cdr args)) (cadr args) "r5"))
      (unless (member v '("r4" "r5")) (usage))
-     (dynamic-require `(submod ,(string->symbol (string-append "fhirpath/tests/run-" v)) main) #f)]
+     (run-from-source "fhirpath --tck" `(submod ,(string->symbol (string-append "fhirpath/tests/run-" v)) main))]
     [(regexp-match? #rx"^-" (car args)) (usage)]
     [else
      (define-values (version rest) (version-argument args))

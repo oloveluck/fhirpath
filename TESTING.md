@@ -5,10 +5,10 @@ of measure are the [ucum](https://github.com/oloveluck/ucum) package's, and so a
 
 ## Results
 
-| Suite | Result |
-|---|---|
-| HL7 FHIRPath suite, R5 | 1044/1044 (3 tests skipped: their input files are not in the suite) |
-| HL7 FHIRPath suite, R4 | 932/934 (1 skipped for the same reason) |
+| Suite | What it checks | Result |
+|---|---|---|
+| HL7 FHIRPath suite, R5 | each expression's answer, or that it is refused | 1044/1044 (3 skipped: their input files are not in the suite) |
+| HL7 FHIRPath suite, R4 | the same | 932/934 (1 skipped for the same reason) |
 | The guide (`tests/guide-test.rkt`) | every cheat-sheet expression in guide.md parses; its worked examples' transcript is exactly what `raco fhirpath` prints over the guide's two resources | passes |
 | The manual (`tests/docs-test.rkt`) | scribblings/fhirpath.scrbl renders with no broken reference to its own sections or bindings | passes |
 | FHIR's SearchParameters (`tests/search-parameters-test.rkt`) | every expression of the R5 core package passes the static check for each of its base types (a parameter of several types is a union of paths, each rooted at its type) | 1954/1980 pairs; the 26 are the package's own (`date` writes Appointment's branch without its type) |

@@ -67,7 +67,7 @@ $ fhirpath "Patient.birthDate" patient.json
 @1974-12-25
 $ fhirpath "Observation.component.where(code.coding.code = '8480-6').value.ofType(Quantity).value" bp.json
 152
-$ fhirpath "Observation.component.value.ofType(Quantity).value.all($this < 160)" bp.json
+$ fhirpath "Observation.component.all(value.ofType(Quantity).value < 160)" bp.json
 true
 $ fhirpath "Observation.component.code.coding.where(system = %loinc).code" bp.json
 8480-6
@@ -80,7 +80,8 @@ $ fhirpath "Observation.component.first().value.ofType(Quantity)" bp.json
 ```
 A string prints as itself, a complex item as FHIR JSON, and any other value as FHIRPath writes it
 (`152`, `@1974-12-25`, `5 'mg'`). `Observation.subject.reference` prints nothing: the Observation has
-no subject, and nothing is not an error.
+no subject, and nothing is not an error. In double quotes the shell reads `$this` as its own variable:
+write `\$this` there.
 
 ## Running it
 **Command line.** `fhirpath` (or `raco fhirpath`) evaluates one expression over one resource:

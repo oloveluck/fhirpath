@@ -85,7 +85,8 @@ James
 }|
 
 Text is written in single quotes inside the expression, so put the whole expression in double
-quotes for the shell.
+quotes for the shell. Inside them, write a dollar sign as @sh{\$}: the shell reads @sh{$this} as a
+variable of its own.
 
 @bold{5. Ask yes or no, or how many.} An expression can compare and count:
 
@@ -146,9 +147,9 @@ systolic pressure (code 8480-6) and the diastolic (8462-4):
     "valueQuantity": {"value": 91, "unit": "mm[Hg]", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}}]}
 }|
 
-The full language (FHIRPath 3.0.0) is described at @hyperlink["http://hl7.org/fhirpath/"]{hl7.org/fhirpath}, and
+The full language (FHIRPath 3.0.0) is described at @hyperlink["https://hl7.org/fhirpath/"]{hl7.org/fhirpath}, and
 what FHIR adds to it at @hyperlink["https://hl7.org/fhir/fhirpath.html"]{hl7.org/fhir/fhirpath.html}.
-The repository's @tt{guide.md} has a cheat sheet, each line of it checked by the tests.
+@hyperlink["https://github.com/oloveluck/fhirpath/blob/main/guide.md"]{guide.md} has a cheat sheet.
 
 @subsection{Paths}
 
@@ -196,6 +197,14 @@ These functions do most of the work. Each is shown with what it answers for the 
       (list @fp{name.given.where($this.startsWith('J'))} @elem{@fp{$this} is the item being tested} @tt{James, Jim})
       (list @fp{name.given.join(' ')} "the items as one text" @tt{Peter James Jim})
       (list @fp{telecom.empty()} "is there nothing" @tt{true}))]
+
+On the command line, the line with @fp{$this} is written with a backslash:
+
+@verbatim|{
+$ fhirpath "name.given.where(\$this.startsWith('J'))" patient.json
+James
+Jim
+}|
 
 @subsection{Text, numbers, dates and times}
 
@@ -308,9 +317,8 @@ FHIRPath expression over the resource: a column with the path @fp{name.family.fi
 @item{@bold{Clinical logic.} CQL, the language for clinical rules and quality measures, builds on
 FHIRPath's expressions (@hyperlink["https://oloveluck.github.io/cql/"]{cql}).}]
 
-Within this family there is one FHIRPath engine, this one. The validator, the server's search, the
-mapping language, FHIR Shorthand's checks and the views all use it, so an expression means the same
-thing wherever you put it.
+The validator, the server's search, the mapping language, FHIR Shorthand's checks and the views all
+use this one engine, so an expression means the same thing wherever you put it.
 
 @section{Running it}
 
@@ -320,11 +328,10 @@ The command evaluates one expression over one resource.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @sh{fhirpath '<expr>' resource.json} "the answer, one value per line; the resource is read as FHIR R5")
-      (list @sh{fhirpath '<expr>' resource.json --fhir-version 4.0.1} "the same, the resource read as FHIR R4 (also 5.0.0, 6.0.0-ballot4; --r4, --r5 and --r6 for short)")
-      (list @sh{fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
-      (list @sh{fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
-      (list @sh{fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")
-      (list @sh{raco fhirpath --tck [r5|r4]} "run HL7's FHIRPath test suite (r5 when not said)"))]
+      (list @sh{fhirpath '<expr>' resource.json --fhir-version 4.0.1} "the same, the resource read as FHIR R4 (or 5.0.0, or 6.0.0-ballot4)")
+      (list @sh{fhirpath '<expr>' resource.json --r4} "short for the line above; --r5 and --r6 too")
+      (list @sh{fhirpath '<expr>'} "no resource: enough for arithmetic and dates")
+      (list @sh{raco fhirpath --tck [r5|r4]} "HL7's FHIRPath test suite; needs the source install"))]
 
 How a value is printed: text as itself; a number, a date, a quantity or true/false the way FHIRPath
 writes it (@tt{152}, @tt{@"@"1974-12-25}, @fp{5 'mg'}, @tt{true}); an item that has parts of its own
@@ -333,8 +340,7 @@ nothing.
 
 Use @litchar{--r4} for data written to FHIR R4 (version 4.0.1), which is what US Core and the
 International Patient Summary use. The versions differ in which elements a type has, so the check
-for misspelt names depends on it. @litchar{--r6} reads the data as the R6 ballot; HL7 publishes
-its FHIRPath test suite for R4 and R5 only, so those are the two versions the suite holds.
+for misspelt names depends on it. @litchar{--r6} is R6's fourth ballot.
 
 An error is reported as text by default. @litchar{--format json} writes it as JSON and
 @litchar{--format outcome} as a FHIR OperationOutcome, for a program to read. The command exits
@@ -354,7 +360,8 @@ $ fhirpath "" patient.json
 
 @subsection[#:tag "racket"]{From Racket}
 
-From a program you do three things: read the resource, read the expression, evaluate. The resource
+This needs @hyperlink["https://oloveluck.github.io/fhir/#(part._source)"]{the source install}. From a
+Racket program you do three things: read the resource, read the expression, evaluate. The resource
 must be read as a @italic{typed} value, one that knows it is a Patient and what a Patient has, so
 load the definitions of a FHIR version first (@racket[fhir/r5/schemas], @racket[fhir/r4/schemas] or
 @racket[fhir/r6/types]).
@@ -409,91 +416,103 @@ there are three.}]
 @hyperlink["https://oloveluck.github.io/fhir/fhir-mcp/index.html"]{fhir-mcp} workspace an expression
 runs over every resource of a type at once (@fp{Patient.name.given} reads every Patient), and
 @tt{explain} gives the value of each part of the expression for one resource, so you can see the
-step where a value disappears. This is @racketmodname[fhirpath/workspace]. The repository's
-@tt{guide.md} is the language written for an agent to read (fhir-mcp serves it as
-@tt{learn://fhirpath}), and @tt{.claude/skills/fhirpath} is the same workflow for an agent using
-the command line.}]
+step where a value disappears. This is @racketmodname[fhirpath/workspace].
+@hyperlink["https://github.com/oloveluck/fhirpath/blob/main/guide.md"]{guide.md} is the language
+written for an agent to read: @sh{fhir guide fhirpath} prints it, and fhir-mcp serves it as
+@tt{learn://fhirpath}.}]
 
 @section[#:tag "limits"]{Limits}
 
 @itemlist[
 @item{@bold{One expression, one resource.} The command line evaluates a single expression over a
-single resource, as FHIR R4 or R5. To ask the same question of many resources, use a workspace or a
-program; from a program FHIR R6 works too.}
+single resource. To ask the same question of many resources, use a workspace or a program.}
 @item{@bold{Following references.} @fp{resolve()} follows a @tt{#id} reference into the resource's
 own @tt{contained} resources only. It does not fetch another resource.}
 @item{@bold{Profiles.} @fp{conformsTo(url)} checks that the resource is of the base type the url
 names, not that it meets a profile's rules. Use the validator for that.}
+@item{@bold{Questions about codes need a terminology service}, which a program passes as
+@fp{%terminologies} (@secref["racket"]); the command line has none. With one,
+@fp{memberOf(valueset)}, @fp{subsumes(code)} and @fp{subsumedBy(code)} work, and so do
+@fp{%terminologies.expand()}, @fp{validateVS()} and @fp{translate()}. Each answers nothing when the
+value set or the code is not known there. Without a service each is an error.
+@fp{%terminologies.lookup()}, @fp{validateCS()} and @fp{subsumes()} are not implemented.}
+@item{@bold{Four of FHIR's functions are not implemented}: @fp{htmlChecks()},
+@fp{elementDefinition()}, @fp{slice()} and @fp{checkModifiers()}. Using one is an error that says what
+it would need: @tt{slice() is not implemented here: FHIR's slice() needs the profile the resource was
+validated against}.}
 @item{@bold{Tracing.} @fp{trace()} passes its input through and logs nothing.}
-@item{@bold{Terminology.} @fp{%terminologies} has @fp{expand()}, @fp{validateVS()} and
-@fp{translate()}; it does not have @fp{lookup()}, @fp{validateCS()} or @fp{subsumes()}. FHIR's
-@fp{memberOf(valueset)}, called on one code, Coding or CodeableConcept, is answered by that same
-service when the caller gives one as @fp{%terminologies}: true or false, and nothing when the
-value set, or a code system it rests on, is not there. FHIR's @fp{subsumes(code)} and
-@fp{subsumedBy(code)} are answered by it too: true when a coding of the input is equivalent to, or
-broader (narrower) than, a coding of the argument in the same code system; nothing when either side
-is empty or the service does not know a code; an error between different code systems. Without a
-service each is an error.}
-@item{@bold{Newer functions.} FHIRPath 3.0's additions are implemented:
-@fp{@"@"2024-12-01.duration(@"@"2025-09-01, 'year')} is 0 whole years and
-@fp{@"@"2024-12-01.difference(@"@"2025-09-01, 'year')} 1 boundary crossed (weeks start on Sunday;
-less precision than asked gives nothing), and @fp{Observation.code.coding.pathname()} gives each
-item's path, @tt{Observation.code[0].coding[0]} (a computed value has none). Its Long literals (@fp{42L}), @fp{sort()} keys with
-@tt{asc}/@tt{desc} (@fp{name.sort(family desc, given.first())}) and instance selectors
-(@fp{Coding { system: 'http://x', code: gender }}, @fp{Period { : }}) are: a selector makes a value
-of a FHIR type of the process (or @tt{System.Quantity}), a choice element takes the member its
-value's type names, and the value is held to the type, so an element it lacks or several values
-for an element of one is an error. FHIR's
-@tt{htmlChecks}, @tt{elementDefinition}, @tt{slice} and @tt{checkModifiers} are not
-either (@tt{weight()} is: the item weight of a code, read from the answer's own extension, the
-questionnaire given as @tt{%questionnaire}, or the code system). Using one is an error that names what it would need: @tt{slice() is not implemented
-here: FHIR's slice() needs the profile the resource was validated against}. The others are: @tt{lastIndexOf},
-@tt{coalesce}, @tt{sum}, @tt{min}, @tt{max}, @tt{avg}, @tt{toLong}, @tt{yearOf} …
-@tt{millisecondOf}, @tt{timezoneOffsetOf}, @tt{dateOf}, @tt{timeOf}, @tt{repeatAll}, and the
-@tt{i}/@tt{m} flags of @tt{matches}, @tt{matchesFull} and @tt{replaceMatches}.}
-@item{@bold{Regular expressions} are read as PCRE, which the specification recommends (a @tt{]}
-or @tt{@"{"} that starts nothing is a literal, @tt{(?<name>…)} is a group), and run by Racket's
-@tt{pregexp}: a construct only PCRE has, such as a possessive @tt{a*+} or @tt{\K}, may still fail.}
-@item{@bold{The type operator @fp{as}} keeps the items of the type when there are several
-(@fp{Observation.component.value as Quantity}), as FHIR's own search parameters are written; the
-current specification makes several items an error, and the function @fp{as()} is one here.}
-@item{@bold{Where the parser is not HL7's grammar file.} Two things, on purpose. A calendar word
-(@tt{year} … @tt{milliseconds}) can name an element, a function or a type here, as well as being a
-quantity's unit: @fp{Patient.day} is read (the grammar file keeps those words for units, and wants
-such a name in backticks). And a program may hold several expressions separated by @tt{;} (for
-programs that ask for that; the command line and @racket[parse-fhirpath] take one). One thing is
-refused here that the grammar file reads: a string whose @tt{\uXXXX} names half of a surrogate
-pair by itself (the two halves, one after the other, are the character they name). Everything
-else is read as the parser generated from that file reads it, which decides three things the
-grammar's table of precedence does not say: what follows a type test applies to the test, so
-@fp{value is Quantity.not()} is @fp{(value is Quantity).not()} and @fp{x as Integer + 1} is
-@fp{(x as Integer) + 1}; a dotted name with no bracket after it is the type's name
-(@fp{value is System.Quantity}); and a sign may stand before a signed value (@fp{(- -1)}).}
+@item{@bold{Regular expressions} are read as PCRE, which the specification recommends, and run by
+Racket's @tt{pregexp}: a construct only PCRE has, such as a possessive @tt{a*+} or @tt{\K}, may fail.}
 @item{@bold{The check before running is cautious.} It stops as soon as it no longer knows the type
 it is looking at (after @fp{resolve()}, a step that can be several types, or a function it does not
 model). So it never refuses a valid expression of that kind, and it does not catch every mistake.}
-@item{@bold{A path through another type} gives nothing only as a part of a union, the way search
-parameters are written (@fp{Patient.name.given | Practitioner.name.given} over a Patient). On its
-own it is refused, as HL7's suite expects: over a Patient, @fp{Practitioner.name.given} is the
-error @tt{no element Patient.Practitioner}.}
-@item{@bold{Where HL7's Java engine answers differently.} The engine inside HL7's validator was run
-beside this one on 172,527 expression and resource pairs. If you move an expression between the
-two, these are the differences you can meet. There, @fp{toDate()} and @fp{toTime()} do not
-exist; @fp{single()} of nothing is an error and @fp{convertsToInteger()} (and its siblings) of
-nothing is @tt{false}, where the specification says empty; @fp{1 / 3} is @tt{0.3}, because a
-division keeps the digits of its operands; @fp{Patient.gender.type().name} is @tt{Code}, where
-HL7's own suite expects @tt{code}; @fp{convertsToString()} of a complex value is @tt{true}; and
-@fp{toInteger()}, @fp{toDecimal()}, @fp{toBoolean()} and @fp{toQuantity()} convert a literal but
-answer nothing for a value read from the resource (@fp{Patient.active.toBoolean()} is empty).
-Here, comparing two complex values with @fp{<} is an error (there: nothing), a time in UTC keeps
-the @tt{Z} it was written with when it becomes text (there: @tt{+00:00}), and @fp{hasExtension()}
-exists because a published US Core search parameter calls it, though the specification does not
-define it. A resource's @tt{id} is a plain String here, as FHIR defines it, so
-@fp{Patient.id.hasValue()} is @tt{false} and @fp{Patient.id.type().name} is @tt{String}; there it
-is an @tt{id} and both differ.}
+@item{@bold{A path through another type} gives nothing only as a part of a union
+(@fp{Patient.name.given | Practitioner.name.given} over a Patient). On its own it is refused:
+over a Patient, @fp{Practitioner.name.given} is the error @tt{no element Patient.Practitioner}.}
 @item{@bold{Two cases of HL7's R4 suite fail on purpose.} Adding a fraction of a second to a time
 (@fp{@"@"T… + 0.1 's'}): R4 drops the fraction and R5 keeps it, and the engine follows R5. And
 @fp{(-0.0034).lowBoundary(1)} is expected to be @tt{-0.0}; decimals here have no negative zero.}]
+
+@subsection{What FHIRPath 3.0.0 added}
+
+These work here, and may not in an older engine:
+
+@itemlist[
+@item{Long numbers, @fp{42L}, and @fp{toLong()}.}
+@item{Sorting by keys: @fp{name.sort(family desc, given.first())}.}
+@item{Making a value of a FHIR type: @fp{Coding { system: 'http://x', code: gender }}, or an empty one,
+@fp{Period { : }}. The value is held to the type: an element it lacks is an error.}
+@item{Spans between dates. @fp{@"@"2024-12-01.duration(@"@"2025-09-01, 'year')} is 0, the whole years;
+@fp{@"@"2024-12-01.difference(@"@"2025-09-01, 'year')} is 1, the year boundaries crossed. Weeks start on
+Sunday.}
+@item{An item's own path: @fp{Observation.code.coding.pathname()} is
+@tt{Observation.code[0].coding[0]}.}
+@item{@fp{coalesce()}, @fp{lastIndexOf()}, @fp{sum()}, @fp{min()}, @fp{max()}, @fp{avg()},
+@fp{repeatAll()}, @fp{yearOf()} to @fp{millisecondOf()}, @fp{timezoneOffsetOf()}, @fp{dateOf()},
+@fp{timeOf()}, and the @tt{i} and @tt{m} flags of @fp{matches()}, @fp{matchesFull()} and
+@fp{replaceMatches()}.}]
+
+@fp{weight()}, which scores a questionnaire's answers, is FHIR's and works too. It reads the weight
+from the answer's own extension, the form given as @fp{%questionnaire}, or the code system.
+
+@subsection{Where it departs from the grammar}
+
+@itemlist[
+@item{The operator @fp{as} keeps the items of the type when there are several
+(@fp{Observation.component.value as Quantity}), as FHIR's own search parameters are written. The
+specification makes several items an error, and so does the function @fp{as()} here.}
+@item{A calendar word (@tt{year} to @tt{milliseconds}) can name an element here. HL7's grammar keeps
+those words for units and wants such a name in backticks.}
+@item{A program may ask for several expressions separated by @tt{;}
+(@racket[parse-fhirpath-program]). The command line takes one.}
+@item{A string whose @tt{\uXXXX} names half of a surrogate pair by itself is refused. The grammar
+reads it.}]
+
+The grammar's table of precedence leaves three readings open. As HL7's grammar file decides them:
+@fp{value is Quantity.not()} is @fp{(value is Quantity).not()} and @fp{x as Integer + 1} is
+@fp{(x as Integer) + 1}; a dotted name with no bracket after it is a type's name
+(@fp{value is System.Quantity}); and a sign may stand before a signed value (@fp{(- -1)}).
+
+@subsection{Where HL7's Java engine answers differently}
+
+The engine inside HL7's validator was run beside this one on 172,527 pairs of an expression and a
+resource. If you move an expression between the two, you can meet these differences:
+
+@tabular[#:style 'boxed #:sep @hspace[2]
+(list (list @bold{expression} @bold{here} @bold{HL7's Java engine})
+      (list @elem{@fp{toDate()}, @fp{toTime()}} "the value converted" "no such function")
+      (list @elem{@fp{single()} of nothing} "nothing" "an error")
+      (list @elem{@fp{convertsToInteger()} and its siblings, of nothing} "nothing" @tt{false})
+      (list @elem{@fp{convertsToString()} of a complex value} @tt{false} @tt{true})
+      (list @fp{1 / 3} @tt{0.33333333} @elem{@tt{0.3}: a division keeps the digits of its operands})
+      (list @fp{Patient.gender.type().name} @tt{code} @tt{Code})
+      (list @fp{Patient.active.toBoolean()} "the value" "nothing: it converts literals only")
+      (list @elem{two complex values compared with @fp{<}} "an error" "nothing")
+      (list "a time in UTC, as text" @elem{ends in @tt{Z}, as written} @elem{ends in @tt{+00:00}})
+      (list @fp{Patient.id.type().name} @elem{@tt{String}, as FHIR defines a resource's @tt{id}} @tt{id}))]
+
+@fp{hasExtension()} exists here because a published US Core search parameter calls it. The
+specification does not define it.
 
 @section[#:tag "words"]{Words used here}
 
@@ -526,41 +545,20 @@ FHIR type is a typed node; the definitions of one FHIR version's types (R4, R5, 
 
 @section{How it is tested}
 
-Against the suites HL7 publishes, kept in the repository as published:
-
 @itemlist[
-@item{HL7's FHIRPath suite for R5: all 1044 tests pass. For R4: 932 of 934; the two that do not are
-described under Limits.}
-@item{Units of measure are read and converted by the @hyperlink["https://oloveluck.github.io/ucum/"]{ucum}
-package, which passes all 573 of UCUM's functional tests.}
-@item{Beside HL7's Java engine, on 172,527 pairs of a published expression (or one changed in a
-small way) and a published resource, and then on 142,488 more from two other guides that nobody
-read. On those the two give the same answer on 90 in 100 pairs; on 99.5 in 100 when the
-differences that are the Java engine's own departures from the specification are set aside.
-Reading the differences found four mistakes of this engine, now fixed. The comparison lives in
-the @tt{fhir-examples} repository.}
-@item{The engine has two evaluators, a tree walker and a compiler to closures that programs run
-by default. Both are run over the two suites, every search parameter and every constraint of the R4
-core and US Core over US Core's examples (about 17,000 evaluations): they must give the same items
-or the same error every time, and they do.}
-@item{Every expression in the repository's @tt{guide.md} is parsed and its worked examples are
-replayed through the command line, so what it shows is what you get.}
-@item{Expressions are cut into tokens and read by a tokenizer and a parser written by hand, for
-speed; they also say what is wrong with a text that is no expression. What they read is held to
-HL7's published grammar. HL7's own grammar file (FHIRPath 3.0.0's fhirpath.g4), unchanged, is
-given to ANTLR, the tool it is written for, and the lexer and parser ANTLR makes of it are run
-beside the ones in use over 156,190 texts (the suites, the core packages' search parameters and
-constraints, generated expressions and broken ones, every short sequence of tokens and of
-characters). They must cut each text into the same tokens, read the same texts, nest each the same
-way, and refuse the others at the same token. They do, but for the two things this parser does on
-purpose (@secref["limits"]), which are counted apart and then checked again against a copy of the
-grammar with those two written in. The same is done with the grammar ported to a second parser
-generator (55,965 texts) and with the token rules as a generated lexer (806,019 texts, every
-string of up to four characters among them).}]
+@item{@bold{HL7's own suites}: for R5, all 1044 tests pass; for R4, 932 of 934, and the two that do not
+are under @secref["limits"].}
+@item{@bold{HL7's Java engine}, on 142,488 pairs from two guides that nobody had read: the two give
+the same answer on 89.7% of them, and on 99.5% once the Java engine's own departures from the
+specification are set aside. The comparison is in
+@hyperlink["https://github.com/oloveluck/fhir-examples"]{fhir-examples}.}
+@item{@bold{HL7's grammar}, given to ANTLR, the tool it is written for: this parser and ANTLR's agree
+on 156,190 texts, but for the departures named under @secref["limits"].}
+@item{@bold{Two evaluators}, a simple one and the fast one programs run, give the same answer on about
+17,000 evaluations of published expressions.}]
 
-@sh{raco fhirpath --tck r5} and @sh{raco fhirpath --tck r4} run the
-suites; each fails if the count drops below what it was. @sh{raco test .} in the repository runs
-the unit tests that every module carries. The repository's @tt{TESTING.md} has the table.
+@hyperlink["https://github.com/oloveluck/fhirpath/blob/main/TESTING.md"]{TESTING.md} has the table and
+the commands.
 
 @section{Reference}
 
