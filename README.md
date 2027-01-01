@@ -1,5 +1,10 @@
 # fhirpath — FHIRPath
 
+[![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/fhirpath/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/fhirpath/actions/workflows/docs.yml)
+[![Install fhirpath](https://img.shields.io/badge/install-fhirpath-aa00ff)](#install)
+[![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/fhirpath/)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/fhirpath/blob/main/LICENSE)
+
 > One of the [FHIR languages](https://github.com/oloveluck/fhir), a set of small languages for health
 > data, built for people and AI agents: ask a question of one record; the other languages build on it.
 
