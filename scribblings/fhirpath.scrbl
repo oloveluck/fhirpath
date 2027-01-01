@@ -51,8 +51,8 @@ runs, so @fp{Patient.nmae} is an error and not a silent empty answer.}
 @section[#:tag "first"]{A first example}
 
 @bold{1. Install} the tools as the @hyperlink["https://oloveluck.github.io/fhir/"]{family's front
-page} describes. The command is then @sh{raco fhirpath} (or @sh{fhirpath}, if you built the
-standalone tools).
+page} describes. The command is then @sh{fhirpath}. (With the
+packages installed from source, @sh{raco fhirpath} is the same command.)
 
 @bold{2. Have a resource.} Here is a patient with two names, an official one and the one he goes
 by. Save it as @tt{patient.json}:
@@ -66,7 +66,7 @@ by. Save it as @tt{patient.json}:
 @bold{3. Follow a path.} Give the command an expression and the file:
 
 @verbatim|{
-$ raco fhirpath "Patient.name.given" patient.json
+$ fhirpath "Patient.name.given" patient.json
 Peter
 James
 Jim
@@ -79,7 +79,7 @@ answer collects them all. Each value of the answer is printed on a line of its o
 @bold{4. Narrow it.} @fp{where(…)} keeps the items for which a test is true:
 
 @verbatim|{
-$ raco fhirpath "Patient.name.where(use = 'official').given" patient.json
+$ fhirpath "Patient.name.where(use = 'official').given" patient.json
 Peter
 James
 }|
@@ -90,9 +90,9 @@ quotes for the shell.
 @bold{5. Ask yes or no, or how many.} An expression can compare and count:
 
 @verbatim|{
-$ raco fhirpath "Patient.birthDate < today() - 18 years" patient.json
+$ fhirpath "Patient.birthDate < today() - 18 years" patient.json
 true
-$ raco fhirpath "Patient.name.given.count()" patient.json
+$ fhirpath "Patient.name.given.count()" patient.json
 3
 }|
 
@@ -102,8 +102,8 @@ The first reads "was the patient born more than eighteen years before today": is
 (@tt{telecom}):
 
 @verbatim|{
-$ raco fhirpath "Patient.telecom.value" patient.json
-$ raco fhirpath "Patient.telecom.exists()" patient.json
+$ fhirpath "Patient.telecom.value" patient.json
+$ fhirpath "Patient.telecom.exists()" patient.json
 false
 }|
 
@@ -114,7 +114,7 @@ path that leads to nothing gives nothing. When you want a yes or a no, ask with 
 probably meant:
 
 @verbatim|{
-$ raco fhirpath "Patient.nmae" patient.json
+$ fhirpath "Patient.nmae" patient.json
 <expression>: fhirpath run error: fhirpath: no element Patient.nmae (did you mean `name`?)
 }|
 
@@ -123,7 +123,7 @@ this one is a mistake, and it is caught before anything is read. An expression t
 well formed is reported where it stops:
 
 @verbatim|{
-$ raco fhirpath "Patient.name.given.first(" patient.json
+$ fhirpath "Patient.name.given.first(" patient.json
 <expression>:1:25: fhirpath parse error: the expression ends after `(`
  1 | Patient.name.given.first(
    |                         ^
@@ -171,8 +171,8 @@ gives a collection, and a collection with nothing in it is how the language says
 This has one consequence that surprises almost everyone. The patient above has no @tt{gender}:
 
 @verbatim|{
-$ raco fhirpath "Patient.gender = 'female'" patient.json
-$ raco fhirpath "Patient.gender.exists()" patient.json
+$ fhirpath "Patient.gender = 'female'" patient.json
+$ fhirpath "Patient.gender.exists()" patient.json
 false
 }|
 
@@ -219,9 +219,9 @@ of text, a code and more. The JSON shows which by the key it uses (@tt{valueQuan
 you want with @fp{ofType(…)}:
 
 @verbatim|{
-$ raco fhirpath "Observation.component.where(code.coding.code = '8480-6').value.ofType(Quantity).value" bp.json
+$ fhirpath "Observation.component.where(code.coding.code = '8480-6').value.ofType(Quantity).value" bp.json
 152
-$ raco fhirpath "Observation.component.first().value.ofType(Quantity)" bp.json
+$ fhirpath "Observation.component.first().value.ofType(Quantity)" bp.json
 {"code":"mm[Hg]","system":"http://unitsofmeasure.org","unit":"mm[Hg]","value":152}
 }|
 
@@ -230,7 +230,7 @@ quantity, which is printed as the JSON it is. Writing the JSON key is the most c
 it is reported:
 
 @verbatim|{
-$ raco fhirpath "Observation.valueQuantity" bp.json
+$ fhirpath "Observation.valueQuantity" bp.json
 <expression>: fhirpath run error: fhirpath: direct access to choice element Observation.valueQuantity
 }|
 
@@ -242,9 +242,9 @@ the spelling FHIR uses in data (@tt{mg}, @tt{mm[Hg]}, @tt{kPa}, @tt{mmol/L}). Be
 knows what each unit means, it converts between units of the same kind:
 
 @verbatim|{
-$ raco fhirpath "5 'mg' + 1 'g'"
+$ fhirpath "5 'mg' + 1 'g'"
 1005 'mg'
-$ raco fhirpath "Observation.component.where(value.ofType(Quantity) > 19 'kPa').code.coding.code" bp.json
+$ fhirpath "Observation.component.where(value.ofType(Quantity) > 19 'kPa').code.coding.code" bp.json
 8480-6
 }|
 
@@ -280,7 +280,7 @@ express. FHIR's own rule that an Observation has a value or a reason why not, bu
 the invariant @fp{dataAbsentReason.empty() or value.empty()}. An invariant holds when it answers
 true:
 @verbatim|{
-$ raco fhirpath "dataAbsentReason.empty() or value.empty()" bp.json
+$ fhirpath "dataAbsentReason.empty() or value.empty()" bp.json
 true
 }|
 In FHIR Shorthand you write one as an @tt{Invariant:} with an @tt{Expression:}
@@ -292,7 +292,7 @@ evaluates it over each stored resource and indexes what comes out. A parameter t
 types is written with a bar between them, each part beginning with its type. Over a resource of
 one of the types, the parts for the others give nothing:
 @verbatim|{
-$ raco fhirpath "Patient.name.given | Practitioner.name.given" patient.json
+$ fhirpath "Patient.name.given | Practitioner.name.given" patient.json
 Peter
 James
 Jim
@@ -319,11 +319,11 @@ thing wherever you put it.
 The command evaluates one expression over one resource.
 
 @tabular[#:style 'boxed #:sep @hspace[2]
-(list (list @sh{raco fhirpath '<expr>' resource.json} "the answer, one value per line; the resource is read as FHIR R5")
-      (list @sh{raco fhirpath '<expr>' resource.json --fhir-version 4.0.1} "the same, the resource read as FHIR R4 (also 5.0.0, 6.0.0-ballot4; --r4, --r5 and --r6 for short)")
-      (list @sh{raco fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
-      (list @sh{raco fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
-      (list @sh{raco fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")
+(list (list @sh{fhirpath '<expr>' resource.json} "the answer, one value per line; the resource is read as FHIR R5")
+      (list @sh{fhirpath '<expr>' resource.json --fhir-version 4.0.1} "the same, the resource read as FHIR R4 (also 5.0.0, 6.0.0-ballot4; --r4, --r5 and --r6 for short)")
+      (list @sh{fhirpath '<expr>' resource.json --r4} "the same, the resource read as FHIR R4")
+      (list @sh{fhirpath '<expr>' resource.json --r6} "the same, the resource read as FHIR R6 (the fourth ballot, 6.0.0-ballot4)")
+      (list @sh{fhirpath '<expr>'} "no resource: the expression runs over the empty collection, which is enough for arithmetic")
       (list @sh{raco fhirpath --tck [r5|r4]} "run HL7's FHIRPath test suite (r5 when not said)"))]
 
 How a value is printed: text as itself; a number, a date, a quantity or true/false the way FHIRPath
@@ -344,11 +344,11 @@ when it was called wrongly or cannot read the file.
 FHIRPath is one expression. Two of them, or none, are syntax errors like any other:
 
 @verbatim|{
-$ raco fhirpath "Patient.name.given; Patient.birthDate" patient.json
+$ fhirpath "Patient.name.given; Patient.birthDate" patient.json
 <expression>:1:19: fhirpath parse error: unexpected `;`: one expression is expected, this is 2
  1 | Patient.name.given; Patient.birthDate
    |                   ^
-$ raco fhirpath "" patient.json
+$ fhirpath "" patient.json
 <expression>: fhirpath parse error: the expression is empty
 }|
 
