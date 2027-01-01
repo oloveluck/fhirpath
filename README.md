@@ -1,7 +1,7 @@
 # fhirpath — FHIRPath
 
 [![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/fhirpath/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/fhirpath/actions/workflows/docs.yml)
-[![Install fhirpath](https://img.shields.io/badge/install-fhirpath-aa00ff)](#install)
+[![raco pkg install fhirpath](https://img.shields.io/badge/raco_pkg_install-fhirpath-aa00ff)](https://pkgs.racket-lang.org/package/fhirpath)
 [![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/fhirpath/)
 [![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/fhirpath/blob/main/LICENSE)
 
@@ -33,7 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/oloveluck/fhir/main/install.sh | sh
 ```
 
 This installs `fhirpath` and the [rest of the FHIR tools](https://github.com/oloveluck/fhir) as native
-binaries, for Linux (x86-64) and macOS. With Racket, `raco fhirpath` is the same command.
+binaries, for Linux (x86-64) and macOS. For Racket,
+`raco pkg install --auto fhirpath` installs it as a package, and the command is `raco fhirpath`.
 
 ## Documentation
 
