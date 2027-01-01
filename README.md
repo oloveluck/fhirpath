@@ -1,8 +1,7 @@
 # fhirpath — FHIRPath
 
-> Part of [fhir](https://github.com/oloveluck/fhir), a toolkit for AI agents on FHIR: an
-> agent reads and writes FHIR's languages, and the JSON is what they compile to. FHIRPath is the
-> expression language the others share; a mistake is one line, at its place, with the nearest name.
+> One of the [FHIR languages](https://github.com/oloveluck/fhir), a set of small languages for health
+> data, built for people and AI agents: ask a question of one record; the other languages build on it.
 
 [FHIRPath](https://hl7.org/fhirpath/) is FHIR's small language for asking a question of one
 resource: "the patient's official given names", "is this patient an adult". FHIR itself uses it
@@ -19,13 +18,17 @@ $ fhirpath "Patient.birthDate < today() - 18 years" patient.json
 true
 ```
 
-It reads FHIR R4 and R5 resources and understands units of measure (UCUM, through [ucum](https://github.com/oloveluck/ucum)), so
+It reads FHIR R4, R5 and R6 (ballot) resources and understands units of measure (UCUM, through [ucum](https://github.com/oloveluck/ucum)), so
 `1 'kg' = 1000 'g'` is true.
 
 ## Install
 
-Build the [fhir family's tools](https://github.com/oloveluck/fhir#install) once; `fhirpath` is one
-of them. With Racket, `raco fhirpath` is the same command.
+```bash
+curl -fsSL https://raw.githubusercontent.com/oloveluck/fhir/main/install.sh | sh
+```
+
+This installs `fhirpath` and the [rest of the FHIR tools](https://github.com/oloveluck/fhir) as native
+binaries, for Linux (x86-64) and macOS. With Racket, `raco fhirpath` is the same command.
 
 ## Documentation
 
